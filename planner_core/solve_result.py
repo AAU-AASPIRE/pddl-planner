@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
 
 if TYPE_CHECKING:
-    from pr2_adapter import PR2Result
+    from pr2_bridge.adapter import PR2Result
 
 
 SolveMode = Literal["plan", "policy"]

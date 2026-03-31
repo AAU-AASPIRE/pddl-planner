@@ -14,7 +14,7 @@ import copy
 from collections import defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
-from bt_nodes import (
+from bt_policy.nodes import (
     ActionNode,
     BTNode,
     BehaviorTree,

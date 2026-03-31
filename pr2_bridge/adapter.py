@@ -12,14 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from up_to_pr2 import lower_problem as lower_up_problem
-from up_to_pr2 import task_to_sas as up_task_to_sas
+from pr2_bridge.up_lowering import lower_problem as lower_up_problem
+from pr2_bridge.up_lowering import task_to_sas as up_task_to_sas
 
 
 # ---------------------------------------------------------------------------
 # Locate PR2 root (the pr2/ subdirectory next to this file)
 # ---------------------------------------------------------------------------
-_PR2_ROOT = Path(__file__).resolve().parent / "pr2"
+_PR2_ROOT = Path(__file__).resolve().parent.parent / "pr2"
 _PR2_SCRIPT = _PR2_ROOT / "pr2"
 _FD_SCRIPT = _PR2_ROOT / "fast-downward.py"
 

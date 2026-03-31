@@ -2,7 +2,7 @@
 """
 Process AAS Generator Module
 
-Generates Process AAS YAML configurations from capability matching results.
+Generates Process AAS YAML configurations from planning capabilities.
 The generated AAS describes a production process instance with:
 - Required capabilities matched to specific resources
 - Process steps with their order and parameters
@@ -15,8 +15,6 @@ import uuid
 import datetime
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass
-
-from .capability_matcher import MatchingResult, ProcessStep
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +47,7 @@ class ProcessAASGenerator:
     
     def generate_config(
         self,
-        matching_result: MatchingResult,
+        planning_capabilities: List[Any],
         product_aas_id: str,
         product_info: Dict[str, Any],
         requirements: Dict[str, Any],
@@ -60,7 +58,7 @@ class ProcessAASGenerator:
         Generate a complete Process AAS YAML configuration.
         
         Args:
-            matching_result: Result from capability matching
+            planning_capabilities: List of planner capabilities
             product_aas_id: AAS ID of the product
             product_info: Product information dictionary
             requirements: Extracted requirements from product
@@ -95,7 +93,7 @@ class ProcessAASGenerator:
                 
                 # Required capabilities with resource references and embedded requirements
                 'RequiredCapabilities': self._generate_required_capabilities(
-                    matching_result, requirements, planar_table_id
+                    planning_capabilities, requirements, planar_table_id
                 ),
                 
                 # Policy reference (behavior tree)
@@ -158,7 +156,7 @@ class ProcessAASGenerator:
     
     def _generate_required_capabilities(
         self, 
-        matching_result: 'MatchingResult',
+        planning_capabilities: List[Any],
         requirements: Dict[str, Any],
         planar_table_id: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -174,54 +172,35 @@ class ProcessAASGenerator:
         by querying BaSyx and using the standardized capability path structure.
         
         Args:
-            matching_result: Result from capability matching
+            planning_capabilities: Capabilities from AI planning pipeline
             requirements: Requirements extracted from product (unused - kept for signature compatibility)
             planar_table_id: Optional AAS ID of the planar table (motion system)
             
         Returns:
             Dictionary of capability types with their resource references
         """
-        # Group capabilities by semantic type
         capability_groups: Dict[str, Dict[str, Any]] = {}
-        
-        # Add process step capabilities (stations)
-        for match in matching_result.process_matches:
-            step = match.process_step
-            cap_name = step.name  # e.g., "Loading", "Dispensing"
-            
+
+        for capability in planning_capabilities:
+            cap_name = str(getattr(capability, 'name', '') or '').strip()
+            if not cap_name:
+                continue
+
+            semantic_id = str(getattr(capability, 'semantic_id', '') or '').strip()
+            if not semantic_id:
+                semantic_id = f"https://smartproductionlab.aau.dk/Capability/{cap_name}"
+
+            resources = dict(getattr(capability, 'resources', {}) or {})
+
             if cap_name not in capability_groups:
                 capability_groups[cap_name] = {
-                    'semantic_id': step.semantic_id,
-                    'description': step.description,
+                    'semantic_id': semantic_id,
+                    'description': f"Planner-generated capability binding for {cap_name}",
                     'resources': {}
                 }
-            
-            # Add resource AAS ID if matched
-            if match.is_matched:
-                primary = match.primary_resource
-                resource_name = primary.resource_name
-                # Use AAS ID directly - the builder will derive capability reference from it
-                capability_groups[cap_name]['resources'][resource_name] = primary.aas_id
-        
-        # Add mover capabilities (planar shuttles) - grouped under MoveToPosition
-        for mover in matching_result.movers:
-            mover_caps = [
-                cap for cap in matching_result.all_resources 
-                if cap.aas_id == mover.aas_id
-            ]
-            for cap in mover_caps:
-                cap_name = cap.name  # e.g., "MoveToPosition"
-                
-                if cap_name not in capability_groups:
-                    capability_groups[cap_name] = {
-                        'semantic_id': cap.semantic_id,
-                        'description': 'Movement capability for product transport',
-                        'resources': {}
-                    }
-                
-                resource_name = cap.resource_name
-                # Use AAS ID directly
-                capability_groups[cap_name]['resources'][resource_name] = cap.aas_id
+
+            # Merge resources from all capability entries with same name.
+            capability_groups[cap_name]['resources'].update(resources)
         
         # Add planar table (motion system) as a special resource
         # This is needed for the BT controller to prefetch interfaces for PackMLState checks

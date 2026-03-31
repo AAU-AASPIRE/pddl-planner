@@ -19,7 +19,7 @@ from typing import (
     Tuple,
 )
 
-from pddl_grounding import (
+from .pddl_grounding import (
     Formula,
     GroundProblem,
     Not,

@@ -17,9 +17,9 @@ from pathlib import Path
 from string import Template
 from typing import Dict, FrozenSet, List, Set, Tuple
 
-from bt_simulator import build_simulator
-from literals import normalize_literal, split_state_literals
-from pr2_adapter import PR2Result
+from bt_policy.literals import normalize_literal, split_state_literals
+from bt_policy.simulator import build_simulator
+from pr2_bridge.adapter import PR2Result
 
 # PRP-aligned colour scheme
 _COLOR_GOAL = "#e8c100"       # Golden for goal nodes
@@ -433,7 +433,7 @@ def create_force_graph_html(
     sc_mark = "&#10003;" if graph_data["stats"]["strong_cyclic"] else "&#10007;"
 
     # Load HTML template and substitute values.
-    _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+    _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
     template_text = (_TEMPLATE_DIR / "policy_graph.html").read_text()
     html_content = Template(template_text).safe_substitute(
         problem_name=problem_name,

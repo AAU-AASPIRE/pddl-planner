@@ -33,10 +33,10 @@ from typing import (
 )
 
 if TYPE_CHECKING:
-    from pr2_adapter import FSAP, PR2Result, PolicyRule
+    from pr2_bridge.adapter import FSAP, PR2Result, PolicyRule
 
-from bt_causal import CausalInfo, build_causal_info
-from bt_nodes import (
+from bt_policy.causal import CausalInfo, build_causal_info
+from bt_policy.nodes import (
     BTNode,
     BehaviorTree,
     ActionNode,
@@ -50,8 +50,8 @@ from bt_nodes import (
     readable_action_id,
     sanitize_bt_id,
 )
-from bt_optimize import deduplicate_subtrees, parameterize_subtrees
-from literals import parse_predicate, strip_negation
+from bt_policy.optimizer import deduplicate_subtrees, parameterize_subtrees
+from bt_policy.literals import parse_predicate, strip_negation
 
 
 # ===================================================================
@@ -306,7 +306,7 @@ def _strip_conditions(
     to_remove: FrozenSet[str],
 ) -> List["PolicyRule"]:
     """Return new PolicyRule list with specified literals removed."""
-    from pr2_adapter import PolicyRule
+    from pr2_bridge.adapter import PolicyRule
 
     return [
         PolicyRule(
@@ -596,7 +596,7 @@ def _lookup_action(
     causal: CausalInfo,
 ) -> Optional["GroundedAction"]:
     """Case-insensitive lookup of a grounded action in causal info."""
-    from bt_causal import GroundedAction
+    from bt_policy.causal import GroundedAction
     ga = causal.actions.get(action)
     if ga is not None:
         return ga
@@ -797,7 +797,7 @@ def _hoist_common(
     if not common:
         return frozenset(), rules
 
-    from pr2_adapter import PolicyRule
+    from pr2_bridge.adapter import PolicyRule
     common_fs = frozenset(common)
     reduced = [
         PolicyRule(
@@ -1020,7 +1020,7 @@ def _build_group_subtree(
             group_common &= cs
 
     if group_common:
-        from pr2_adapter import PolicyRule as _PR
+        from pr2_bridge.adapter import PolicyRule as _PR
         # Strip common conditions from pairs.
         new_pairs: List[_FallbackGroup] = []
         for pair in items.pairs:
@@ -1096,7 +1096,7 @@ def _build_group_subtree(
                 dispatch_children: List[BTNode] = []
                 for lit in sorted(dispatch):
                     lit_rules = dispatch[lit]
-                    from pr2_adapter import PolicyRule as PR
+                    from pr2_bridge.adapter import PolicyRule as PR
                     sub_rules = [
                         PR(
                             condition=frozenset(r.condition - {lit}),

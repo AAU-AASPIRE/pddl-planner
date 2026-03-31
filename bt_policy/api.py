@@ -11,14 +11,14 @@ The implementation has been refactored into focused modules:
   - bt_causal    — causal analysis of grounded FOND actions
   - literals     — predicate parsing and literal normalization
 
-Existing imports like ``from pr2_to_bt import policy_to_bt, bt_to_xml``
+Existing imports like ``from bt_policy.api import policy_to_bt, bt_to_xml``
 continue to work unchanged.
 """
 
 from __future__ import annotations
 
 # ── Node types & helpers ──────────────────────────────────────────────
-from bt_nodes import (  # noqa: F401
+from bt_policy.nodes import (  # noqa: F401
     BTNode,
     BehaviorTree,
     ConditionNode,
@@ -38,19 +38,19 @@ from bt_nodes import (  # noqa: F401
 )
 
 # ── Core conversion pipeline ─────────────────────────────────────────
-from bt_builder import policy_to_bt  # noqa: F401
+from bt_policy.builder import policy_to_bt  # noqa: F401
 
 # ── XML serialization ────────────────────────────────────────────────
-from bt_xml import bt_to_xml, count_bt_nodes  # noqa: F401
+from bt_policy.xml_writer import bt_to_xml, count_bt_nodes  # noqa: F401
 
 # ── Optimization passes ──────────────────────────────────────────────
-from bt_optimize import (  # noqa: F401
+from bt_policy.optimizer import (  # noqa: F401
     parameterize_subtrees,
     deduplicate_subtrees,
 )
 
 # ── Literal utilities (previously private helpers) ────────────────────
-from literals import (  # noqa: F401
+from bt_policy.literals import (  # noqa: F401
     parse_predicate,
     strip_negation,
     is_negated,

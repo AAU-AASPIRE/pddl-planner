@@ -20,7 +20,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Set
 
-from bt_nodes import (
+from bt_policy.nodes import (
     ActionNode,
     BTNode,
     BehaviorTree,

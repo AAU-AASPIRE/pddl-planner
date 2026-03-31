@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 
-_Planner_ROOT = Path(__file__).resolve().parent
+_Planner_ROOT = Path(__file__).resolve().parent.parent
 _PR2_ROOT = _Planner_ROOT / "pr2"
 _TRANSLATE_ROOT = _PR2_ROOT / "src" / "translate"
 

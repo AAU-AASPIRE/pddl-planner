@@ -17,15 +17,15 @@ from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Sequence
 
 
-_WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
-_VENDORED_UP_ROOT = _WORKSPACE_ROOT / "unified-planning"
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_VENDORED_UP_ROOT = _REPO_ROOT / "unified-planning"
 if _VENDORED_UP_ROOT.exists():
     vendored_up_root = str(_VENDORED_UP_ROOT)
     if vendored_up_root not in sys.path:
         sys.path.insert(0, vendored_up_root)
 
-from pr2_adapter import PR2Solver
-from solve_result import SolveResult
+from planner_core.solve_result import SolveResult
+from pr2_bridge.adapter import PR2Solver
 
 
 BackendName = Literal["auto", "pr2", "up"]

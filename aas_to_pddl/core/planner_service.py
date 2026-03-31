@@ -3,13 +3,12 @@
 Planner Service Module
 
 Main orchestrator for production planning workflow:
-1. Fetch product AAS and extract BillOfProcesses
-2. Resolve asset hierarchies to find all available resources
-3. Extract capabilities from each resource
-4. Match product processes to resource capabilities
-5. Generate behavior tree policy
-6. Generate Process AAS configuration
-7. Register Process AAS via MQTT to Registration Service
+1. Fetch product and resource AAS data
+2. Build AI planning sources from AIPlanning submodels
+3. Execute PDDL planning through ai_pipeline
+4. Convert solved plan/policy to BT XML
+5. Generate Process AAS configuration
+6. Register Process AAS via MQTT to Registration Service
 """
 
 import logging
@@ -19,8 +18,6 @@ import yaml
 from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field
 
-from .capability_matcher import CapabilityMatcher, ProcessStep, MatchingResult
-from .bt_generator import BTGenerator, BTGeneratorConfig
 from .process_aas_generator import ProcessAASGenerator, ProcessAASConfig
 
 logger = logging.getLogger(__name__)
@@ -32,12 +29,17 @@ class PlanningResult:
     success: bool
     process_aas_id: Optional[str] = None
     product_aas_id: Optional[str] = None
-    matching_result: Optional['MatchingResult'] = None
     error_message: Optional[str] = None
     process_config: Optional[Dict[str, Any]] = None
+    planner_mode: Optional[str] = None
+    planner_backend: Optional[str] = None
+    solver_status: Optional[str] = None
+    planner_warnings: List[str] = field(default_factory=list)
+    planning_artifacts: Dict[str, str] = field(default_factory=dict)
+    capabilities: List[Dict[str, Any]] = field(default_factory=list)
     
     def to_response_dict(self) -> Dict[str, Any]:
-        """Convert to MQTT response format matching planningResponse.schema.json"""
+        """Convert to MQTT response format."""
         response = {
             'State': 'SUCCESS' if self.success else 'FAILURE',
             'ProductAasId': self.product_aas_id,
@@ -48,38 +50,23 @@ class PlanningResult:
         
         if self.error_message:
             response['ErrorMessage'] = self.error_message
-        
-        if self.matching_result:
-            response['MatchingSummary'] = {
-                'TotalSteps': len(self.matching_result.process_matches),
-                'MatchedSteps': len(self.matching_result.process_matches) - len(self.matching_result.unmatched_steps),
-                'UnmatchedSteps': len(self.matching_result.unmatched_steps),
-                'AvailableMovers': len(self.matching_result.movers),
-                'IsComplete': self.matching_result.is_complete
+
+        if self.planner_mode or self.planner_backend or self.solver_status:
+            response['PlanningSummary'] = {
+                'Mode': self.planner_mode,
+                'Backend': self.planner_backend,
+                'Status': self.solver_status,
+                'WarningsCount': len(self.planner_warnings),
             }
-            
-            # Include unmatched capabilities
-            if self.matching_result.unmatched_steps:
-                response['UnmatchedCapabilities'] = [
-                    {
-                        'ProcessStep': step.name,
-                        'RequiredCapability': step.semantic_id
-                    }
-                    for step in self.matching_result.unmatched_steps
-                ]
-            
-            # Include matched capabilities
-            matched = []
-            for match in self.matching_result.process_matches:
-                if match.is_matched and match.primary_resource:
-                    matched.append({
-                        'ProcessStep': match.process_step.name,
-                        'RequiredCapability': match.process_step.semantic_id,
-                        'MatchedResource': match.primary_resource.resource_name,
-                        'ResourceAasId': match.primary_resource.aas_id
-                    })
-            if matched:
-                response['MatchedCapabilities'] = matched
+
+        if self.planner_warnings:
+            response['PlanningWarnings'] = self.planner_warnings
+
+        if self.capabilities:
+            response['PlannedCapabilities'] = self.capabilities
+
+        if self.planning_artifacts:
+            response['PlanningArtifacts'] = self.planning_artifacts
         
         return response
 
@@ -99,10 +86,12 @@ class PlannerConfig:
     # Output paths
     process_aas_output_dir: str = "../AASDescriptions/Process/configs"
     bt_output_dir: str = "../BTDescriptions"
+    ai_artifacts_dir: Optional[str] = None
     
-    # BT settings
+    # Policy settings
     bt_base_url: str = "https://aausmartproductionlab.github.io/AP2030-UNS/BTDescriptions"
-    use_prebuilt_subtrees: bool = True
+    planning_timeout_seconds: float = 30.0
+    strict_semantic_solve: bool = True
     
     # Debug settings
     save_intermediate_files: bool = True
@@ -112,7 +101,7 @@ class PlannerService:
     """
     Main orchestrator for production planning.
     
-    Coordinates capability matching, BT generation, and AAS registration
+    Coordinates AI planning, BT generation, and AAS registration
     to create a complete production process from product requirements.
     """
     
@@ -135,11 +124,6 @@ class PlannerService:
         self.config = config or PlannerConfig()
         
         # Initialize sub-components
-        self.capability_matcher = CapabilityMatcher(aas_client)
-        self.bt_generator = BTGenerator(BTGeneratorConfig(
-            subtrees_dir=self.config.bt_output_dir,
-            use_prebuilt_subtrees=self.config.use_prebuilt_subtrees
-        ))
         self.process_generator = ProcessAASGenerator(ProcessAASConfig(
             bt_base_url=self.config.bt_base_url
         ))
@@ -162,7 +146,7 @@ class PlannerService:
         logger.info(f"Starting planning for product: {product_aas_id}")
         logger.info(f"Initial asset IDs: {asset_ids}")
         
-        # Step 1: Fetch product information
+        # Step 1: Fetch product information (metadata for Process AAS generation)
         logger.info("Step 1: Fetching product information...")
         product_config = self._fetch_product_config(product_aas_id)
         if not product_config:
@@ -172,57 +156,70 @@ class PlannerService:
                 error_message=f"Could not fetch product AAS: {product_aas_id}"
             )
         
-        # Step 2: Extract process steps and requirements
-        logger.info("Step 2: Extracting process steps and requirements...")
-        process_steps = self.capability_matcher.extract_process_steps(product_config)
-        requirements = self.capability_matcher.extract_requirements(product_config)
-        
-        logger.info(f"Found {len(process_steps)} process steps: {[s.name for s in process_steps]}")
+        requirements = product_config.get('Requirements', {})
         
         # Step 3: Resolve all available assets from hierarchies
         logger.info("Step 3: Resolving asset hierarchies...")
         all_asset_ids = self._resolve_asset_hierarchies(asset_ids)
         logger.info(f"Resolved to {len(all_asset_ids)} assets")
-        
-        # Step 4: Fetch capabilities from all resources
-        logger.info("Step 4: Fetching resource capabilities...")
-        available_resources = self._fetch_resource_capabilities(all_asset_ids)
-        logger.info(f"Found capabilities from {len(available_resources)} resources")
-        
-        # Step 5: Match capabilities
-        logger.info("Step 5: Matching capabilities...")
-        matching_result = self.capability_matcher.match_capabilities(
-            process_steps, available_resources
-        )
-        
-        # Check for incomplete matching - this is a failure condition
-        if not matching_result.is_complete:
-            unmatched_names = [s.name for s in matching_result.unmatched_steps]
-            unmatched_caps = [s.semantic_id for s in matching_result.unmatched_steps]
-            logger.warning(
-                f"Incomplete matching! Unmatched steps: {unmatched_names}"
-            )
+
+        # Step 4: Collect AI planning sources
+        logger.info("Step 4: Collecting AI planning sources...")
+        planning_sources = self._collect_ai_planning_sources(product_aas_id, all_asset_ids)
+        if not planning_sources:
             return PlanningResult(
                 success=False,
                 product_aas_id=product_aas_id,
-                matching_result=matching_result,
-                error_message=f"Cannot find resources for required capabilities: {', '.join(unmatched_names)}. "
-                             f"Missing capability semantic IDs: {', '.join(unmatched_caps)}"
+                error_message="No AIPlanning submodels found across product/assets"
             )
-        
-        logger.info("All process steps matched successfully")
-        logger.info(f"Found {len(matching_result.movers)} movers for parallel execution")
-        
-        # Step 6: Find planar table (motion system)
-        planar_table_id = self._find_planar_table(available_resources)
-        
-        # Step 7: Generate behavior tree
-        logger.info("Step 6: Generating behavior tree...")
-        bt_xml = self.bt_generator.generate_production_bt(
-            matching_result,
-            product_config,
-            planar_table_id
-        )
+
+        # Step 5: Execute AI planning pipeline (strict mode by default)
+        logger.info("Step 5: Running AI planning pipeline...")
+        try:
+            from ai_pipeline import run_ai_planning_pipeline
+
+            pipeline_result = run_ai_planning_pipeline(
+                planning_sources,
+                timeout=self.config.planning_timeout_seconds,
+                artifacts_dir=self.config.ai_artifacts_dir,
+                allow_reduced_fallback=not self.config.strict_semantic_solve,
+            )
+        except Exception as exc:
+            logger.error(f"AI planning pipeline failed: {exc}")
+            return PlanningResult(
+                success=False,
+                product_aas_id=product_aas_id,
+                error_message=f"AI planning failed: {exc}"
+            )
+
+        solve_result = pipeline_result.solve_result
+        if not getattr(solve_result, 'is_solved', False):
+            return PlanningResult(
+                success=False,
+                product_aas_id=product_aas_id,
+                planner_mode=getattr(solve_result, 'mode', None),
+                planner_backend=getattr(solve_result, 'backend_name', None),
+                solver_status=getattr(solve_result, 'status', None),
+                planner_warnings=pipeline_result.warnings,
+                planning_artifacts=pipeline_result.artifacts,
+                error_message="Planning unsolved in strict mode"
+            )
+
+        bt_xml = pipeline_result.bt_xml
+        if not bt_xml:
+            return PlanningResult(
+                success=False,
+                product_aas_id=product_aas_id,
+                planner_mode=getattr(solve_result, 'mode', None),
+                planner_backend=getattr(solve_result, 'backend_name', None),
+                solver_status=getattr(solve_result, 'status', None),
+                planner_warnings=pipeline_result.warnings,
+                planning_artifacts=pipeline_result.artifacts,
+                error_message="Planner solved but did not produce BT XML"
+            )
+
+        # Step 6: Find planar table (motion system) for process metadata
+        planar_table_id = self._find_planar_table_from_assets(all_asset_ids)
         
         # Determine BT filename
         bt_filename = self._generate_bt_filename(product_config)
@@ -233,10 +230,10 @@ class PlannerService:
             self._save_bt(bt_xml, bt_path)
             logger.info(f"Saved behavior tree to {bt_path}")
         
-        # Step 8: Generate Process AAS config
+        # Step 7: Generate Process AAS config
         logger.info("Step 7: Generating Process AAS configuration...")
         process_config = self.process_generator.generate_config(
-            matching_result,
+            pipeline_result.capabilities,
             product_aas_id,
             product_config,
             requirements,
@@ -266,8 +263,20 @@ class PlannerService:
             success=True,
             process_aas_id=process_aas_id,
             product_aas_id=product_aas_id,
-            matching_result=matching_result,
-            process_config=process_config
+            process_config=process_config,
+            planner_mode=getattr(solve_result, 'mode', None),
+            planner_backend=getattr(solve_result, 'backend_name', None),
+            solver_status=getattr(solve_result, 'status', None),
+            planner_warnings=pipeline_result.warnings,
+            planning_artifacts=pipeline_result.artifacts,
+            capabilities=[
+                {
+                    'Name': cap.name,
+                    'SemanticId': cap.semantic_id,
+                    'Resources': cap.resources,
+                }
+                for cap in pipeline_result.capabilities
+            ]
         )
     
     def _fetch_product_config(self, product_aas_id: str) -> Optional[Dict[str, Any]]:
@@ -335,6 +344,70 @@ class PlannerService:
             import traceback
             traceback.print_exc()
             return None
+
+    def _collect_ai_planning_sources(
+        self,
+        product_aas_id: str,
+        asset_ids: List[str],
+    ) -> List[Any]:
+        """Collect AIPlanning sources from product and resolved assets.
+
+        Returns:
+            List of ai_pipeline.AIPlanningSource instances.
+        """
+        from ai_pipeline import AIPlanningSource
+
+        source_ids: List[str] = [product_aas_id] + [asset_id for asset_id in asset_ids if asset_id != product_aas_id]
+        sources: List[Any] = []
+
+        for aas_id in source_ids:
+            try:
+                shell = self.aas_client.get_aas_by_id(aas_id)
+                if not shell:
+                    continue
+
+                submodels = self.aas_client.get_submodels_from_aas(aas_id)
+                ai_planning_submodel_id = None
+                for submodel in submodels:
+                    if submodel.id_short and submodel.id_short.lower() == 'aiplanning':
+                        ai_planning_submodel_id = submodel.id
+                        break
+
+                if not ai_planning_submodel_id:
+                    logger.debug(f"No AIPlanning submodel for {aas_id}")
+                    continue
+
+                ai_planning_raw = self.aas_client.get_submodel_raw(ai_planning_submodel_id)
+                if not ai_planning_raw:
+                    logger.warning(f"AIPlanning submodel found but no raw payload for {aas_id}")
+                    continue
+
+                sources.append(
+                    AIPlanningSource(
+                        aas_id=aas_id,
+                        aas_name=shell.id_short or aas_id,
+                        ai_planning_submodel=ai_planning_raw,
+                    )
+                )
+            except Exception as exc:
+                logger.warning(f"Could not collect AIPlanning source for {aas_id}: {exc}")
+
+        logger.info(f"Collected {len(sources)} AIPlanning source(s)")
+        return sources
+
+    def _find_planar_table_from_assets(self, asset_ids: List[str]) -> Optional[str]:
+        """Find the planar table (motion system) by inspecting resolved assets."""
+        for aas_id in asset_ids:
+            try:
+                shell = self.aas_client.get_aas_by_id(aas_id)
+                if not shell or not shell.asset_information:
+                    continue
+                asset_type = str(shell.asset_information.asset_type or '').lower()
+                if 'planartable' in asset_type or 'motionsystem' in asset_type:
+                    return aas_id
+            except Exception:
+                continue
+        return None
     
     def _find_submodel(self, submodels, semantic_patterns: List[str], id_short_patterns: List[str]):
         """Find a submodel by semantic_id patterns or id_short patterns."""
@@ -417,9 +490,9 @@ class PlannerService:
         
         Note: Per AASd-120, items in SubmodelElementList don't have idShort.
         The process name is stored in displayName (a valid Referable attribute).
-        Fallback to idShort for legacy data compatibility.
+        Falls back to idShort for compatibility with older payloads.
         """
-        # AASd-120 compliant: get name from displayName, fallback to idShort for legacy data
+        # AASd-120 compliant: prefer displayName, but keep idShort fallback for older payloads.
         name = element.get('idShort', '')
         
         # Try to get name from displayName (multi-language, prefer 'en')
@@ -494,117 +567,6 @@ class PlannerService:
                 if id_short:
                     params[id_short] = value
         return params
-
-    def _parse_bill_of_processes(self, submodel) -> Dict[str, Any]:
-        """Parse BillOfProcesses submodel into config format using BaSyx SDK.
-        
-        The BillOfProcesses contains a 'Processes' SubmodelElementCollection
-        which contains individual process step collections (Loading, Dispensing, etc.)
-        """
-        from basyx.aas import model
-        
-        result = {'Processes': [], 'semantic_id': ''}
-        
-        if submodel.semantic_id:
-            for key in submodel.semantic_id.key:
-                result['semantic_id'] = key.value
-                break
-        
-        logger.info(f"Parsing BillOfProcesses submodel: {submodel.id_short}")
-        logger.info(f"Submodel has {len(list(submodel.submodel_element))} top-level elements")
-        
-        step_counter = 1
-        for element in submodel.submodel_element:
-            logger.info(f"  Element: {element.id_short}, type: {type(element).__name__}")
-            if isinstance(element, model.SubmodelElementList):
-                # Process list of steps
-                logger.info(f"    SubmodelElementList with {len(list(element.value))} items")
-                for step_elem in element.value:
-                    logger.info(f"      List item: {step_elem.id_short}, type: {type(step_elem).__name__}")
-                    if isinstance(step_elem, model.SubmodelElementCollection):
-                        step_info = self._parse_process_step(step_elem, step_counter)
-                        if step_info:
-                            result['Processes'].append(step_info)
-                            step_counter += 1
-            elif isinstance(element, model.SubmodelElementCollection):
-                # Check if this is the 'Processes' container or a direct process step
-                if element.id_short.lower() == 'processes':
-                    # This is the container holding all process steps
-                    logger.info(f"    Found 'Processes' container with {len(list(element.value))} items")
-                    for step_elem in element.value:
-                        logger.info(f"      Item: {step_elem.id_short}, type: {type(step_elem).__name__}")
-                        if isinstance(step_elem, model.SubmodelElementCollection):
-                            step_info = self._parse_process_step(step_elem, step_counter)
-                            if step_info:
-                                result['Processes'].append(step_info)
-                                step_counter += 1
-                else:
-                    # Direct process step at top level
-                    step_info = self._parse_process_step(element, step_counter)
-                    if step_info:
-                        result['Processes'].append(step_info)
-                        step_counter += 1
-        
-        logger.info(f"Parsed {len(result['Processes'])} processes")
-        return result
-    
-    def _parse_process_step(self, collection, step_num: int) -> Optional[Dict[str, Any]]:
-        """Parse a single process step from SubmodelElementCollection
-        
-        The BillOfProcesses structure from BaSyx:
-        - Each process step is a SubmodelElementCollection with semantic_id for process type
-        - RequiredCapability ReferenceElement points to the capability semantic ID for matching
-        - Child properties include Description, EstimatedDuration, Parameters, Requirements
-        
-        For capability matching, we extract the RequiredCapability reference value.
-        """
-        from basyx.aas import model
-        
-        name = collection.id_short
-        step_config = {
-            'step': step_num,
-            'semantic_id': '',
-            'process_semantic_id': '',  # The process type (e.g., /Process/Loading)
-            'description': '',
-            'estimatedDuration': 0.0,
-            'parameters': {}
-        }
-        
-        # Get process semantic ID from the collection itself (describes the process type)
-        if collection.semantic_id:
-            for key in collection.semantic_id.key:
-                step_config['process_semantic_id'] = key.value
-                break
-        
-        # Parse child elements
-        for elem in collection.value:
-            if isinstance(elem, model.Property):
-                id_short_lower = elem.id_short.lower()
-                if id_short_lower == 'step':
-                    step_config['step'] = int(elem.value) if elem.value else step_num
-                elif id_short_lower == 'description':
-                    step_config['description'] = str(elem.value) if elem.value else ''
-                elif id_short_lower in ['estimatedduration', 'duration']:
-                    step_config['estimatedDuration'] = float(elem.value) if elem.value else 0.0
-            elif isinstance(elem, model.ReferenceElement):
-                # RequiredCapability reference - this is what we use for matching
-                if elem.id_short.lower() == 'requiredcapability':
-                    if elem.value:
-                        for key in elem.value.key:
-                            step_config['semantic_id'] = key.value
-                            break
-            elif isinstance(elem, model.SubmodelElementCollection):
-                # Parse parameters collection
-                if elem.id_short.lower() == 'parameters':
-                    step_config['parameters'] = self._parse_parameters_collection(elem)
-        
-        # Fallback: if no RequiredCapability found, use the process semantic_id
-        # (for backward compatibility with older BillOfProcesses format)
-        if not step_config['semantic_id'] and step_config['process_semantic_id']:
-            step_config['semantic_id'] = step_config['process_semantic_id']
-            logger.debug(f"Process {name}: No RequiredCapability found, falling back to process semantic_id")
-        
-        return {name: step_config}
     
     def _parse_requirements(self, submodel) -> Dict[str, Any]:
         """Parse Requirements submodel into config format"""
@@ -662,29 +624,6 @@ class PlannerService:
                     result[element.id_short] = str(value) if value else ''
         
         return result
-    
-    def _parse_parameters_collection(self, collection) -> Dict[str, Any]:
-        """Parse a Parameters SubmodelElementCollection from a process step"""
-        from basyx.aas import model
-        
-        params = {}
-        for elem in collection.value:
-            if isinstance(elem, model.Property):
-                # Extract value and unit from qualifiers if present
-                value = elem.value
-                unit = ''
-                if hasattr(elem, 'qualifier') and elem.qualifier:
-                    for q in elem.qualifier:
-                        if q.type == 'Unit':
-                            unit = q.value
-                            break
-                
-                params[elem.id_short] = {
-                    'value': float(value) if value else 0.0,
-                    'unit': unit
-                }
-        
-        return params
     
     def _resolve_asset_hierarchies(self, asset_ids: List[str]) -> List[str]:
         """Resolve hierarchical structures to find all available assets recursively.
@@ -830,126 +769,13 @@ class PlannerService:
         
         return None
     
-    def _fetch_resource_capabilities(self, asset_ids: List[str]) -> List[Dict[str, Any]]:
-        """Fetch capabilities from all resource AAS using BaSyx SDK."""
-        from basyx.aas import model
-        
-        resources = []
-        
-        for aas_id in asset_ids:
-            try:
-                shell = self.aas_client.get_aas_by_id(aas_id)
-                if not shell:
-                    continue
-                
-                resource_info = {
-                    'aas_id': aas_id,
-                    'name': shell.id_short,
-                    'asset_type': shell.asset_information.asset_type if shell.asset_information else '',
-                    'capabilities': []
-                }
-                
-                # Get all submodels and find capabilities submodel
-                submodels = self.aas_client.get_submodels_from_aas(aas_id)
-                capabilities_submodel = self._find_submodel(
-                    submodels,
-                    semantic_patterns=['Capabilities', 'OfferedCapability'],
-                    id_short_patterns=['OfferedCapabilityDescription', 'Capabilities']
-                )
-                
-                if capabilities_submodel:
-                    caps = self._parse_capabilities(capabilities_submodel)
-                    resource_info['capabilities'] = caps
-                
-                resources.append(resource_info)
-                
-            except Exception as e:
-                logger.warning(f"Could not fetch capabilities for {aas_id}: {e}")
-        
-        return resources
-    
-    def _parse_capabilities(self, submodel) -> List[Dict[str, Any]]:
-        """Parse capabilities from submodel using BaSyx SDK."""
-        from basyx.aas import model
-        
-        capabilities = []
-        
-        for element in submodel.submodel_element:
-            if isinstance(element, model.SubmodelElementCollection):
-                id_short = element.id_short.lower() if element.id_short else ''
-                if 'capabilityset' in id_short:
-                    # Parse each capability container
-                    for cap_container in element.value:
-                        if isinstance(cap_container, model.SubmodelElementCollection):
-                            cap_info = self._parse_capability_container(cap_container)
-                            if cap_info:
-                                capabilities.append(cap_info)
-                else:
-                    # Direct capability container
-                    cap_info = self._parse_capability_container(element)
-                    if cap_info:
-                        capabilities.append(cap_info)
-        
-        return capabilities
-    
-    def _parse_capability_container(self, container) -> Optional[Dict[str, Any]]:
-        """Parse a single capability container using BaSyx SDK.
-        
-        Extracts the semantic ID directly from the Capability element for
-        matching against product BillOfProcesses semantic IDs.
-        """
-        from basyx.aas import model
-        
-        cap_name = container.id_short.replace('Container', '') if container.id_short else ''
-        semantic_id = None
-        realized_by = None
-        
-        for elem in container.value:
-            if isinstance(elem, model.Capability):
-                # The Capability element's idShort is the actual capability name
-                cap_name = elem.id_short or cap_name
-                
-                # Extract semantic ID from the Capability element
-                if elem.semantic_id:
-                    for key in elem.semantic_id.key:
-                        semantic_id = key.value
-                        break
-                
-            elif isinstance(elem, model.SubmodelElementList):
-                if elem.id_short == 'realizedBy':
-                    # Extract skill name from relationship
-                    for rel in elem.value:
-                        if isinstance(rel, model.RelationshipElement):
-                            if rel.second:
-                                for key in rel.second.key:
-                                    if key.type == model.KeyTypes.SUBMODEL_ELEMENT_COLLECTION:
-                                        realized_by = key.value
-                                        break
-        
-        if cap_name:
-            # Use extracted semantic ID, or construct fallback for backwards compatibility
-            if not semantic_id:
-                semantic_id = f"https://smartproductionlab.aau.dk/Capability/{cap_name}"
-            
-            return {
-                'name': cap_name,
-                'semantic_id': semantic_id,
-                'realized_by': realized_by
-            }
-        
-        return None
-    
-    def _find_planar_table(self, resources: List[Dict[str, Any]]) -> Optional[str]:
-        """Find the planar table (motion system) from resources"""
-        for resource in resources:
-            asset_type = resource.get('asset_type', '').lower()
-            if 'planartable' in asset_type or 'motionsystem' in asset_type:
-                return resource.get('aas_id')
-        return None
-    
     def _generate_bt_filename(self, product_config: Dict[str, Any]) -> str:
         """Generate filename for the behavior tree"""
-        product_name = product_config.get('idShort', 'unknown')
+        product_id = product_config.get('id', '')
+        if product_id:
+            product_name = product_id.rstrip('/').split('/')[-1]
+        else:
+            product_name = product_config.get('idShort', 'unknown')
         # Clean for filename
         clean_name = ''.join(c for c in product_name if c.isalnum() or c in '-_')
         return f"production_{clean_name}.xml"
@@ -1015,15 +841,16 @@ def create_planner_from_env() -> PlannerService:
         MQTT_BROKER: MQTT broker hostname
         MQTT_PORT: MQTT broker port
     """
-    import sys
-    sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-    from aas_client import AASClient
+    from packml_runtime.aas_client import AASClient
     
     config = PlannerConfig(
         aas_server_url=os.getenv("AAS_SERVER_URL", "http://aas-env:8081"),
         aas_registry_url=os.getenv("AAS_REGISTRY_URL", "http://aas-registry:8080"),
         mqtt_broker=os.getenv("MQTT_BROKER", "hivemq-broker"),
-        mqtt_port=int(os.getenv("MQTT_PORT", "1883"))
+        mqtt_port=int(os.getenv("MQTT_PORT", "1883")),
+        planning_timeout_seconds=float(os.getenv("PLANNING_TIMEOUT_SECONDS", "30")),
+        strict_semantic_solve=os.getenv("STRICT_SEMANTIC_SOLVE", "true").lower() in {"1", "true", "yes"},
+        ai_artifacts_dir=os.getenv("AI_ARTIFACTS_DIR") or None,
     )
     
     aas_client = AASClient(config.aas_server_url, config.aas_registry_url)

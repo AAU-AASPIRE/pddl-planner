@@ -22,7 +22,7 @@ Usage
 -----
 ::
 
-    from bt_simulator import build_simulator, convert_to_pytrees, run_simulation
+    from bt_policy.simulator import build_simulator, convert_to_pytrees, run_simulation
 
     # Build world factory from PDDL
     make_world, action_table, goal_pos, goal_neg, init_fluents = build_simulator(
@@ -46,9 +46,9 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import py_trees
 
-from pddl_grounding import And, Primitive, ground_pddl
+from .pddl_grounding import And, Primitive, ground_pddl
 
-from bt_causal import (
+from bt_policy.causal import (
     GroundedAction,
     _fondparser_predicate_to_fluent,
     _fondparser_op_to_pr2_name,
@@ -56,7 +56,7 @@ from bt_causal import (
     _extract_outcomes,
     _extract_goal,
 )
-from bt_nodes import (
+from bt_policy.nodes import (
     BTNode,
     ReactiveSelector,
     ReactiveSequence,
@@ -75,7 +75,7 @@ from bt_nodes import (
 # ===================================================================
 
 
-# GroundedAction from bt_causal is used as the action info container.
+# GroundedAction from bt_policy.causal is used as the action info container.
 # (Replaces the former GroundedActionInfo duplicate class.)
 
 
