@@ -291,7 +291,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "step_ready(order_product, step_1_loading)",
                 },
@@ -300,7 +300,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_4_inspection))",
                 },
@@ -309,7 +309,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_3_stoppering))",
                 },
@@ -355,7 +355,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "step_ready(order_product, step_1_loading)",
                 },
@@ -364,7 +364,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_4_inspection))",
                 },
@@ -373,7 +373,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(optimaunloadingsystem, mim8))",
+                    "not(occupied(unloadingstation, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_3_stoppering))",
                 },

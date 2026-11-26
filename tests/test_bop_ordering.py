@@ -305,8 +305,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "imaLoadingSystemAAS",
-                    "sources": [("loading", "imaLoadingSystemAAS")],
+                    "source_name": "LoadingStationAAS",
+                    "sources": [("loading", "LoadingStationAAS")],
                 },
                 {
                     "key": "RunUnloading",
@@ -317,8 +317,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "optimaUnloadingSystemAAS",
-                    "sources": [("unloading", "optimaUnloadingSystemAAS")],
+                    "source_name": "UnloadingStationAAS",
+                    "sources": [("unloading", "UnloadingStationAAS")],
                 },
                 {
                     "key": "OccupyLoading",
@@ -329,8 +329,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "imaLoadingSystemAAS",
-                    "sources": [("loading", "imaLoadingSystemAAS")],
+                    "source_name": "LoadingStationAAS",
+                    "sources": [("loading", "LoadingStationAAS")],
                 },
                 {
                     "key": "OccupyUnloading",
@@ -341,8 +341,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "optimaUnloadingSystemAAS",
-                    "sources": [("unloading", "optimaUnloadingSystemAAS")],
+                    "source_name": "UnloadingStationAAS",
+                    "sources": [("unloading", "UnloadingStationAAS")],
                 },
             ],
             "objects": [

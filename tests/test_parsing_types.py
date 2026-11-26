@@ -21,7 +21,7 @@ class ParsingTypeInferenceTests(unittest.TestCase):
             "keys": [
                 {
                     "type": "AssetAdministrationShell",
-                    "value": "https://smartproductionlab.aau.dk/aas/omronCameraSystemAAS",
+                    "value": "https://smartproductionlab.aau.dk/aas/InspectionStationAAS",
                 },
                 {
                     "type": "Submodel",

@@ -24,7 +24,7 @@ from Planner.production_planner_service import PlannerService
 
 
 def parse_args() -> argparse.Namespace:
-    default_input = _Planner_ROOT.parent / "Registration_Service" / "Resource" / "imaLoadingSystem2AAS.json"
+    default_input = _Planner_ROOT.parent / "Registration_Service" / "Resource" / "loadingStation2AAS.json"
     default_output = _Planner_ROOT / "output" / "ai_planning_pipeline_bt.xml"
 
     parser = argparse.ArgumentParser(description="Run AIPlanning pipeline from an exported AAS JSON fixture.")
