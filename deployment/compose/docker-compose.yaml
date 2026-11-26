@@ -5,7 +5,7 @@ services:
       dockerfile: production_planner.dockerfile
     container_name: production_planner
     environment:
-      - MQTT_BROKER=${MQTT_BROKER:-hivemq-broker}
+      - MQTT_BROKER=${MQTT_BROKER:-mosquitto}
       - MQTT_PORT=${MQTT_PORT:-1883}
       - AAS_SERVER_URL=${AAS_SERVER_URL:-http://aas-env:8081}
       - AAS_REGISTRY_URL=${AAS_REGISTRY_URL:-http://aas-registry:8080}

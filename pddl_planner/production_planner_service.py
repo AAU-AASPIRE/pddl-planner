@@ -233,7 +233,7 @@ class PlannerConfig:
 class RuntimeConfig:
     """Configuration for MQTT/PackML runtime host."""
 
-    broker_address: str = "hivemq-broker"
+    broker_address: str = "mosquitto"
     broker_port: int = 1883
     base_topic: str = "NN/Nybrovej/InnoLab/ProductionPlanner"
     aas_server_url: str = "http://aas-env:8081"
@@ -843,7 +843,7 @@ class ProductionPlannerRuntime:
 def config_from_env() -> RuntimeConfig:
     """Build runtime config from environment variables."""
     return RuntimeConfig(
-        broker_address=os.getenv("MQTT_BROKER", "hivemq-broker"),
+        broker_address=os.getenv("MQTT_BROKER", "mosquitto"),
         broker_port=int(os.getenv("MQTT_PORT", "1883")),
         base_topic=os.getenv("PRODUCTION_PLANNER_TOPIC", "NN/Nybrovej/InnoLab/ProductionPlanner"),
         aas_server_url=os.getenv("AAS_SERVER_URL", "http://aas-env:8081"),
