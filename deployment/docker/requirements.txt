@@ -1,0 +1,16 @@
+paho-mqtt
+jsonschema
+basyx-python-sdk
+requests
+pyyaml
+pddl
+pyparsing
+networkx
+ConfigSpace
+# Runtime uses the vendored unified-planning fork from Planner/third_party.
+# Keep UP engine plugins installed for backend availability.
+up-pyperplan
+up-fast-downward
+up-enhsp
+rdflib
+pyshacl
