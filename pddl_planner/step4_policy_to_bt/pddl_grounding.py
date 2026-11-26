@@ -9,7 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-_PLANNER_ROOT = Path(__file__).resolve().parents[1]
+# The repository root (third_party/ beside the package).
+_PLANNER_ROOT = Path(__file__).resolve().parents[2]
 _PR2_SCRIPTS_DIR = (
     _PLANNER_ROOT
     / "third_party"

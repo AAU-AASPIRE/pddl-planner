@@ -12,7 +12,7 @@ REPO_ROOT = Planner_ROOT.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from Planner.step1_aas_input.context import collect_planning_context_from_kg
+from pddl_planner.step1_aas_input.context import collect_planning_context_from_kg
 
 
 class _FakeAASClient:
@@ -129,7 +129,7 @@ class PlanningContextTests(unittest.TestCase):
         }
 
         with patch(
-            "Planner.step1_aas_input.context.requests.post",
+            "pddl_planner.step1_aas_input.context.requests.post",
             return_value=_FakeResponse(sparql_payload),
         ):
             context = collect_planning_context_from_kg(
@@ -156,7 +156,7 @@ class PlanningContextTests(unittest.TestCase):
         client = _FakeAASClient()
 
         with patch(
-            "Planner.step1_aas_input.context.requests.post",
+            "pddl_planner.step1_aas_input.context.requests.post",
             side_effect=RuntimeError("Fuseki unavailable"),
         ):
             context = collect_planning_context_from_kg(

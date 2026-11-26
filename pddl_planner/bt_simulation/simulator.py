@@ -22,7 +22,7 @@ Usage
 -----
 ::
 
-    from Planner.bt_simulation.simulator import build_simulator, convert_to_pytrees, run_simulation
+    from pddl_planner.bt_simulation.simulator import build_simulator, convert_to_pytrees, run_simulation
 
     # Build world factory from PDDL
     make_world, action_table, goal_pos, goal_neg, init_fluents = build_simulator(

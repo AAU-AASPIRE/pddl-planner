@@ -19,8 +19,8 @@ _REPO_ROOT = _Planner_ROOT.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from Planner.step1_aas_input.models import AIPlanningSource
-from Planner.production_planner_service import PlannerService
+from pddl_planner.step1_aas_input.models import AIPlanningSource
+from pddl_planner.production_planner_service import PlannerService
 
 
 def parse_args() -> argparse.Namespace:

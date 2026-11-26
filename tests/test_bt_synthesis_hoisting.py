@@ -12,8 +12,8 @@ REPO_ROOT = Planner_ROOT.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from Planner.step4_policy_to_bt.builder import build_trivial_bt
-from Planner.step4_policy_to_bt.nodes import (
+from pddl_planner.step4_policy_to_bt.builder import build_trivial_bt
+from pddl_planner.step4_policy_to_bt.nodes import (
     ActionNode,
     BehaviorTree,
     ConditionNode,
@@ -25,8 +25,8 @@ from Planner.step4_policy_to_bt.nodes import (
     SuccessLeaf,
     WorldState,
 )
-from Planner.step5_bt_optimization.optimizer import deduplicate_subtrees, optimize_bt, parameterize_subtrees
-from Planner.step6_bt_serialization.xml_writer import bt_to_xml, count_bt_nodes
+from pddl_planner.step5_bt_optimization.optimizer import deduplicate_subtrees, optimize_bt, parameterize_subtrees
+from pddl_planner.step6_bt_serialization.xml_writer import bt_to_xml, count_bt_nodes
 
 
 class _FakeRule:

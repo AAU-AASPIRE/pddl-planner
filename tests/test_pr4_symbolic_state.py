@@ -20,22 +20,22 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from Planner.step2_pddl_construction.up_builder.bop_encoding import (  # noqa: E402
+from pddl_planner.step2_pddl_construction.up_builder.bop_encoding import (  # noqa: E402
     _build_effect_branches,
 )
-from Planner.step2_pddl_construction.up_builder.fluents import (  # noqa: E402
+from pddl_planner.step2_pddl_construction.up_builder.fluents import (  # noqa: E402
     _atom_to_grounded_atom,
     _is_symbolic_fluent,
     _walk_effect_term,
 )
-from Planner.step4_policy_to_bt.execution_refs import (  # noqa: E402
+from pddl_planner.step4_policy_to_bt.execution_refs import (  # noqa: E402
     resolve_action_execution_ref,
 )
-from Planner.step4_policy_to_bt.nodes import (  # noqa: E402
+from pddl_planner.step4_policy_to_bt.nodes import (  # noqa: E402
     BehaviorTree,
     SuccessLeaf,
 )
-from Planner.step6_bt_serialization.xml_writer import bt_to_xml  # noqa: E402
+from pddl_planner.step6_bt_serialization.xml_writer import bt_to_xml  # noqa: E402
 
 
 class SymbolicFluentTests(unittest.TestCase):
@@ -438,7 +438,7 @@ class ResolveActionExecutionRefEffectsTests(unittest.TestCase):
 
     def test_predicate_ref_emits_fluent_format(self):
         """New format: {fluent_ref, fluent_args}."""
-        from Planner.step4_policy_to_bt.execution_refs import (
+        from pddl_planner.step4_policy_to_bt.execution_refs import (
             resolve_predicate_execution_ref,
         )
         metadata = {
@@ -451,7 +451,7 @@ class ResolveActionExecutionRefEffectsTests(unittest.TestCase):
         self.assertIn("aas://shuttle/1", out["fluent_args"])
 
     def test_predicate_ref_falls_back_when_no_metadata(self):
-        from Planner.step4_policy_to_bt.execution_refs import (
+        from pddl_planner.step4_policy_to_bt.execution_refs import (
             resolve_predicate_execution_ref,
         )
         metadata = {"predicate_refs": {}, "object_refs": {}}

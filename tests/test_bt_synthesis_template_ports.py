@@ -23,7 +23,7 @@ REPO_ROOT = PLANNER_ROOT.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from Planner.step4_policy_to_bt.nodes import (
+from pddl_planner.step4_policy_to_bt.nodes import (
     ActionNode,
     BehaviorTree,
     ConditionNode,
@@ -31,8 +31,8 @@ from Planner.step4_policy_to_bt.nodes import (
     Sequence,
     SubTreeRef,
 )
-from Planner.step5_bt_optimization.optimizer import parameterize_subtrees
-from Planner.step6_bt_serialization.xml_writer import bt_to_xml
+from pddl_planner.step5_bt_optimization.optimizer import parameterize_subtrees
+from pddl_planner.step6_bt_serialization.xml_writer import bt_to_xml
 
 
 def _make_member(action_args, productat_ref, action_ref):

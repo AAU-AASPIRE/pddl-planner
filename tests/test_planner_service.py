@@ -12,7 +12,7 @@ REPO_ROOT = Planner_ROOT.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from Planner.production_planner_service import (
+from pddl_planner.production_planner_service import (
     PlanningResult,
     PlannerConfig,
     PlannerService,
@@ -40,7 +40,7 @@ class PlannerServiceTests(unittest.TestCase):
         )
 
     def test_resolve_shacl_gate_enabled_auto_uses_probe(self):
-        with patch("Planner.production_planner_service._is_shacl_graph_available", return_value=True):
+        with patch("pddl_planner.production_planner_service._is_shacl_graph_available", return_value=True):
             enabled = _resolve_shacl_gate_enabled(
                 gate_env="auto",
                 query_endpoint="http://kg-fuseki:3030/kg/sparql",
@@ -51,7 +51,7 @@ class PlannerServiceTests(unittest.TestCase):
         self.assertTrue(enabled)
 
     def test_resolve_shacl_gate_enabled_invalid_value_falls_back_to_auto_probe(self):
-        with patch("Planner.production_planner_service._is_shacl_graph_available", return_value=False):
+        with patch("pddl_planner.production_planner_service._is_shacl_graph_available", return_value=False):
             enabled = _resolve_shacl_gate_enabled(
                 gate_env="invalid-value",
                 query_endpoint="http://kg-fuseki:3030/kg/sparql",
@@ -141,23 +141,23 @@ class PlannerServiceTests(unittest.TestCase):
             metadata={},
         )
 
-        with patch("Planner.production_planner_service.parse_source", return_value=SimpleNamespace(warnings=[])), patch(
-            "Planner.production_planner_service.merge_sources", return_value={"actions": [], "constraints_terms": []}
+        with patch("pddl_planner.production_planner_service.parse_source", return_value=SimpleNamespace(warnings=[])), patch(
+            "pddl_planner.production_planner_service.merge_sources", return_value={"actions": [], "constraints_terms": []}
         ), patch(
-            "Planner.production_planner_service.compile_bop_ordering"
+            "pddl_planner.production_planner_service.compile_bop_ordering"
         ) as compile_bop_mock, patch(
-            "Planner.production_planner_service.build_up_problem", return_value=SimpleNamespace(_planner_metadata={})
+            "pddl_planner.production_planner_service.build_up_problem", return_value=SimpleNamespace(_planner_metadata={})
         ), patch(
-            "Planner.production_planner_service.export_problem_artifacts",
+            "pddl_planner.production_planner_service.export_problem_artifacts",
             return_value={"artifacts_dir": "/tmp", "domain_pddl": "/tmp/domain.pddl"},
         ), patch(
-            "Planner.production_planner_service.solve_with_reduced_fallback", return_value=unsolved
+            "pddl_planner.production_planner_service.solve_with_reduced_fallback", return_value=unsolved
         ) as solve_mock, patch(
-            "Planner.production_planner_service.build_capabilities", return_value=[]
+            "pddl_planner.production_planner_service.build_capabilities", return_value=[]
         ), patch(
-            "Planner.production_planner_service.write_stage_metrics", return_value=None
+            "pddl_planner.production_planner_service.write_stage_metrics", return_value=None
         ), patch(
-            "Planner.production_planner_service.publish_stage_metrics"
+            "pddl_planner.production_planner_service.publish_stage_metrics"
         ):
             result = service.plan_and_register(
                 asset_ids=["https://example/aas/dispensing"],
@@ -189,7 +189,7 @@ class PlannerServiceTests(unittest.TestCase):
             shape_triples=9,
         )
 
-        with patch("Planner.production_planner_service.run_pre_planning_shacl_gate", return_value=shacl_result):
+        with patch("pddl_planner.production_planner_service.run_pre_planning_shacl_gate", return_value=shacl_result):
             result = service.plan_and_register(
                 asset_ids=["https://example/aas/dispensing"],
                 order_aas_id="https://example/aas/productA",
@@ -206,7 +206,7 @@ class PlannerServiceTests(unittest.TestCase):
         service.context_collector = Mock()
 
         with patch(
-            "Planner.production_planner_service.run_pre_planning_shacl_gate",
+            "pddl_planner.production_planner_service.run_pre_planning_shacl_gate",
             side_effect=RuntimeError("Fuseki unavailable"),
         ):
             result = service.plan_and_register(
@@ -273,32 +273,32 @@ class PlannerServiceTests(unittest.TestCase):
         )
         solved.require_policy_result = Mock(return_value=policy_result)
 
-        with patch("Planner.production_planner_service.parse_source", return_value=SimpleNamespace(warnings=[])), patch(
-            "Planner.production_planner_service.merge_sources", return_value={"actions": [], "constraints_terms": []}
+        with patch("pddl_planner.production_planner_service.parse_source", return_value=SimpleNamespace(warnings=[])), patch(
+            "pddl_planner.production_planner_service.merge_sources", return_value={"actions": [], "constraints_terms": []}
         ), patch(
-            "Planner.production_planner_service.compile_bop_ordering"
+            "pddl_planner.production_planner_service.compile_bop_ordering"
         ), patch(
-            "Planner.production_planner_service.build_up_problem", return_value=SimpleNamespace(_planner_metadata={})
+            "pddl_planner.production_planner_service.build_up_problem", return_value=SimpleNamespace(_planner_metadata={})
         ), patch(
-            "Planner.production_planner_service.export_problem_artifacts", return_value={"artifacts_dir": "/tmp"}
+            "pddl_planner.production_planner_service.export_problem_artifacts", return_value={"artifacts_dir": "/tmp"}
         ), patch(
-            "Planner.production_planner_service.solve_with_reduced_fallback", return_value=solved
+            "pddl_planner.production_planner_service.solve_with_reduced_fallback", return_value=solved
         ), patch(
-            "Planner.production_planner_service.build_trivial_bt", return_value=SimpleNamespace(root=object())
+            "pddl_planner.production_planner_service.build_trivial_bt", return_value=SimpleNamespace(root=object())
         ), patch(
-            "Planner.production_planner_service.optimize_bt", return_value=SimpleNamespace(root=object())
+            "pddl_planner.production_planner_service.optimize_bt", return_value=SimpleNamespace(root=object())
         ), patch(
-            "Planner.production_planner_service.bt_to_xml", return_value="<root BTCPP_format=\"4\" />"
+            "pddl_planner.production_planner_service.bt_to_xml", return_value="<root BTCPP_format=\"4\" />"
         ), patch(
-            "Planner.production_planner_service.count_bt_nodes", side_effect=[9, 12]
+            "pddl_planner.production_planner_service.count_bt_nodes", side_effect=[9, 12]
         ), patch(
-            "Planner.production_planner_service.export_policy_visualization"
+            "pddl_planner.production_planner_service.export_policy_visualization"
         ), patch(
-            "Planner.production_planner_service.build_capabilities", return_value=capabilities
+            "pddl_planner.production_planner_service.build_capabilities", return_value=capabilities
         ), patch(
-            "Planner.production_planner_service.write_stage_metrics", return_value=None
+            "pddl_planner.production_planner_service.write_stage_metrics", return_value=None
         ), patch(
-            "Planner.production_planner_service.publish_stage_metrics"
+            "pddl_planner.production_planner_service.publish_stage_metrics"
         ):
             result = service.plan_and_register(
                 asset_ids=["https://example/aas/dispensing"],

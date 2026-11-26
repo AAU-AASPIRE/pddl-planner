@@ -15,3 +15,9 @@ _UP_ROOT = str(_PLANNER_ROOT / "third_party" / "unified-planning")
 
 if _UP_ROOT not in sys.path:
     sys.path.insert(0, _UP_ROOT)
+
+# The package (pddl_planner) from the repository's root, and packml_runtime from station-simulator beside this
+# repository (AAU-AASPIRE/<repo>, as the workspace clones them).
+for _path in (_PLANNER_ROOT, _PLANNER_ROOT.parent / "station-simulator"):
+    if _path.is_dir() and str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))

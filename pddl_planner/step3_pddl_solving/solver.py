@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Sequence
 
 
-_PLANNER_ROOT = Path(__file__).resolve().parents[1]
+# The repository root (third_party/ beside the package).
+_PLANNER_ROOT = Path(__file__).resolve().parents[2]
 _VENDORED_UP_ROOT = _PLANNER_ROOT / "third_party" / "unified-planning"
 
 
