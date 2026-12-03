@@ -136,3 +136,36 @@ def test_an_outcome_the_plan_did_not_choose_writes_its_effects_and_fails(planned
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
     state = store.graph(rdflib.URIRef(STATE))
     assert state.value(rdflib.URIRef(UNIT), rdflib.URIRef(LAB + "FillResult")) == rdflib.URIRef(LAB + "OutOfTolerance")
+
+
+def test_the_process_aas_carries_the_tree_where_the_controller_looks(planned):
+    import base64
+    from pddl_planner.execution.policy import BEHAVIOUR_TREE, POLICY, attach, policy
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    t, shuttle, line = planned
+    from modplan.execution import read
+    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(read(merged(line)), line, by_id_short(line, "Vial2mLAAS"),
+                               {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
+    process_id = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS"
+    stale = {"modelType": "Submodel", "id": process_id + "/submodels/OldPolicy", "idShort": "Policy"}
+    process = {"assetAdministrationShells": [{"modelType": "AssetAdministrationShell", "id": process_id, "idShort": "Vial2mLProcessAAS",
+                                              "assetInformation": {"assetKind": "Instance", "globalAssetId": process_id + "/asset"},
+                                              "submodels": [{"type": "ModelReference", "keys": [{"type": "Submodel", "value": stale["id"]}]}]}],
+               "submodels": [stale], "conceptDescriptions": []}
+    process = attach(process, policy(process_id, t, compiled, "enhsp"))
+    assert [s["id"] for s in process["submodels"]] == [process_id + "/submodels/Policy"]
+    assert [r["keys"][0]["value"] for r in process["assetAdministrationShells"][0]["submodels"]] == [process_id + "/submodels/Policy"]
+    submodel = process["submodels"][0]
+    assert submodel["semanticId"]["keys"][0]["value"] == POLICY
+    blob = next(e for e in submodel["submodelElements"] if e["modelType"] == "Blob")
+    assert blob["semanticId"]["keys"][0]["value"] == BEHAVIOUR_TREE
+    assert base64.b64decode(blob["value"]).decode("utf-8") == t.text()
+    report = next(e for e in submodel["submodelElements"] if e["idShort"] == "LossReport")["value"]
+    assert {i["value"][0]["value"] for i in report} >= {"invariant", "duration", "oneOf", "output"}
+    # It is an AAS environment basyx reads.
+    import json
+    from basyx.aas.adapter.json import read_aas_json_file
+    import io
+    store = read_aas_json_file(io.StringIO(json.dumps(process)), failsafe=False)
+    assert len(store) == 2
