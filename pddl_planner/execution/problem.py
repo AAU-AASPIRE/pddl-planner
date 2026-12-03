@@ -68,6 +68,7 @@ class Compiled:
     objects: dict[str, str]                             # object name -> IRI (the unit's: {unit})
     losses: list[Loss] = field(default_factory=list)
     formalism: str = PDDL21_NUMERIC
+    unit: dict = field(default_factory=dict)            # the unit's initial values: property -> value (admission)
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,29 @@ def planned_with(capability) -> bool:
     """Whether the line plans with `capability`: an offered or module-control one, or a transport."""
     sets = capability.path.split("/")
     return (len(sets) > 1 and sets[1] in PLANNED_SETS) or capability.meaning == TRANSPORTING
+
+
+def requirement(product: dict, meaning: str, capability_meaning: Optional[str] = None) -> tuple:
+    """The product's requirement with `meaning` (a number, or (min, max) for a range) and the idShort path of its
+    element (from the submodel's idShort); the required capability with the capability's meaning first."""
+    found = []
+    for sm in product.get("submodels", []):
+        for container in sm.get("submodelElements", []):
+            for capability in _children(container):
+                sets = {c.get("idShort"): c for c in _children(capability)}
+                marker = next((c for c in _children(capability) if c.get("modelType") == "Capability"), {})
+                for prop in _children(sets.get("PropertySet", {})):
+                    for value in _children(prop):
+                        if meaning in _supplemental(value) or meaning in _supplemental(prop):
+                            path = "/".join((sm["idShort"], container["idShort"], capability["idShort"], "PropertySet",
+                                             prop["idShort"], value["idShort"]))
+                            found.append((0 if capability_meaning in _supplemental(marker) else 1, value, path))
+    if not found:
+        raise Refused(f"the product states no {meaning}")
+    _, value, path = sorted(found, key=lambda f: f[0])[0]
+    if value.get("modelType") == "Range":
+        return (float(value["min"]), float(value["max"])), path
+    return float(value["value"]), path
 
 
 def solve(compiled: Compiled, engine: str = "enhsp") -> list[Step]:
@@ -267,25 +291,7 @@ class _Compiler:
 
     # Operands
     def _requirement(self, meaning: str, capability_meaning: Optional[str]):
-        """The product's requirement with `meaning`: a number, or (min, max) for a range; the required capability
-        with the capability's meaning first."""
-        found = []
-        for sm in self.product.get("submodels", []):
-            for container in sm.get("submodelElements", []):
-                for capability in _children(container):
-                    sets = {c.get("idShort"): c for c in _children(capability)}
-                    marker = next((c for c in _children(capability) if c.get("modelType") == "Capability"), {})
-                    for prop in _children(sets.get("PropertySet", {})):
-                        for value in _children(prop):
-                            if meaning in _supplemental(value) or meaning in _supplemental(prop):
-                                first = capability_meaning in _supplemental(marker)
-                                found.append((0 if first else 1, value))
-        if not found:
-            raise Refused(f"the product states no {meaning}")
-        value = sorted(found, key=lambda f: f[0])[0][1]
-        if value.get("modelType") == "Range":
-            return (float(value["min"]), float(value["max"]))
-        return float(value["value"])
+        return requirement(self.product, meaning, capability_meaning)[0]
 
     def _value(self, operand, capability, subjects: dict, *, numeric: bool):
         """A UP expression for `operand` in an action of `capability` (`subjects`: index -> UP object or parameter)."""
@@ -472,8 +478,8 @@ class _Compiler:
         actions = dict(self._action(c) for c in capabilities)
         for term in goal.condition:
             self.problem.add_goal(self._condition(term, _GoalScope(goal), {0: self.unit}))
-        self._initial()
-        return Compiled(self.problem, actions, dict(self.iris), self.losses)
+        unit = self._initial()
+        return Compiled(self.problem, actions, dict(self.iris), self.losses, unit=unit)
 
     def _initial(self):
         up = self.up
@@ -500,6 +506,7 @@ class _Compiler:
                 set_(fluent(obj, target), True)
             elif value is not None:
                 set_(fluent(obj), bool(value) if kind == "boolean" else float(value))
+        return {p: v for (s, p), v in values.items() if s == UNIT_KEY and p in self.fluents}
 
 
 def _flat(terms):
@@ -522,4 +529,4 @@ class _GoalScope:
 
 
 __all__ = ["ActionInfo", "Compiled", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "UNIT", "UNIT_KEY",
-           "compile_problem", "planned_with", "solve", "step_of"]
+           "compile_problem", "planned_with", "requirement", "solve", "step_of"]
