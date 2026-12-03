@@ -33,7 +33,9 @@ from typing import Optional, Sequence
 
 from aas_model.constants import LAB
 
-from .problem import UNIT_KEY, Compiled, Refused, Step, requirement
+from modplan.execution import element_identity
+
+from .problem import UNIT_KEY, Compiled, Refused, Step, element_at, requirement
 from .skill import capability_reference, parameters, skill, subject as skill_subject
 
 STATE = "https://smartproductionlab.aau.dk/state"
@@ -157,20 +159,15 @@ class _TreeCompiler:
     def identity(self, path: str, aas: str) -> str:
         if "#" in path:
             return path
-        first, rest = path.split("/", 1)
+        first, *rest = path.split("/")
         sm = next(s for s in self.env(aas)["submodels"] if s.get("idShort") == first)
-        return f"{sm['id']}#{rest}"
+        return element_identity(sm["id"], rest)
 
     def element(self, identity: str) -> dict:
-        held, path = identity.split("#", 1)
-        for env in self.envs:
-            for sm in env.get("submodels", []):
-                if sm["id"] == held:
-                    node = {"value": sm.get("submodelElements", [])}
-                    for part in path.split("/"):
-                        node = next(c for c in node["value"] if c.get("idShort") == part)
-                    return node
-        raise Refused(f"no element {identity}")
+        found = element_at(self.envs, identity)
+        if found is None:
+            raise Refused(f"no element {identity}")
+        return found
 
     def number(self, identity: str) -> float:
         return float(self.element(identity)["value"])

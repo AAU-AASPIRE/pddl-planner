@@ -19,7 +19,7 @@ def slice_(line):
     product = by_id_short(line, "Vial2mLAAS")
     shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
     module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements/Coordinates/TransferPoint"
+    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.TransferPoint"
     batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
     return reading, line, product, shuttle, module["assetAdministrationShells"][0]["id"], place, batch
 

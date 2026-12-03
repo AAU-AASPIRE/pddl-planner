@@ -117,7 +117,7 @@ def store(planned):
     rdflib = pytest.importorskip("rdflib")
     _, shuttle, line = planned
     module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements/Coordinates/TransferPoint"
+    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.TransferPoint"
     ds = rdflib.Dataset()
     state, vocabulary = ds.graph(rdflib.URIRef(STATE)), ds.graph(rdflib.URIRef(STATE + "/vocabulary"))
     lab = rdflib.Namespace(LAB)

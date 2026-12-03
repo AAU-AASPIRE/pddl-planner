@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Optional
 
 from aas_model.constants import LAB, TYPE_AAS
+from modplan.execution import element_identity, split_identity
 
 PDDL21_NUMERIC = "PDDL21-Numeric"
 UNIT = "unit"                       # the unit's object; the tree binds it from its blackboard
@@ -98,6 +99,25 @@ def planned_with(capability) -> bool:
     """Whether the line plans with `capability`: an offered or module-control one, or a transport."""
     sets = capability.path.split("/")
     return (len(sets) > 1 and sets[1] in PLANNED_SETS) or capability.meaning == TRANSPORTING
+
+
+def element_at(envs: list[dict], identity: str) -> Optional[dict]:
+    """The element `<submodel id>#<idShortPath>` (section 13: `a.b[0].c`) in the environments, None if there is none."""
+    held, parts = split_identity(identity)
+    for env in envs:
+        for sm in env.get("submodels", []):
+            if sm["id"] == held:
+                found = {"value": sm.get("submodelElements", [])}
+                for part in parts:
+                    children = _children(found)
+                    if part.isdigit():
+                        found = children[int(part)] if int(part) < len(children) else None
+                    else:
+                        found = next((c for c in children if c.get("idShort") == part), None)
+                    if found is None:
+                        return None
+                return found
+    return None
 
 
 def requirement(product: dict, meaning: str, capability_meaning: Optional[str] = None) -> tuple:
@@ -240,23 +260,14 @@ class _Compiler:
 
     def _element(self, identity: str) -> Optional[dict]:
         """The element `<submodel id>#<idShortPath>`."""
-        held, path = identity.split("#", 1)
-        for env in self.envs:
-            for sm in env.get("submodels", []):
-                if sm["id"] == held:
-                    found = {"value": sm.get("submodelElements", [])}
-                    for part in path.split("/"):
-                        found = next((c for c in _children(found) if c.get("idShort") == part), None)
-                        if found is None:
-                            return None
-                    return found
-        return None
+        return element_at(self.envs, identity)
 
     def _fixed(self, target: str):
         if "#" in target:                               # an element: a place
             element = self._element(target) or {}
             kinds = [k for k in _supplemental(element) if k.startswith(LAB)]
-            return self._object(target, _local(target.split("#")[0].split("/submodels")[0]) + "_" + _local(target),
+            held, parts = split_identity(target)
+            return self._object(target, _local(held.split("/submodels")[0]) + "_" + parts[-1],
                                 self._stands_for(kinds[0]) if kinds else self._type(PLACE))
         env = self._env(target)
         if env is None:
@@ -330,11 +341,11 @@ class _Compiler:
         if "#" in path:
             return path
         env = self._env(aas)
-        first, rest = path.split("/", 1)
+        first, *rest = path.split("/")
         sm = next((s for s in (env or {}).get("submodels", []) if s.get("idShort") == first), None)
         if sm is None:
             raise Refused(f"{aas} has no submodel {first}")
-        return f"{sm['id']}#{rest}"
+        return element_identity(sm["id"], rest)
 
     # Terms
     def _condition(self, term, capability, subjects, action=None):
@@ -529,4 +540,4 @@ class _GoalScope:
 
 
 __all__ = ["ActionInfo", "Compiled", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "UNIT", "UNIT_KEY",
-           "compile_problem", "planned_with", "requirement", "solve", "step_of"]
+           "compile_problem", "element_at", "planned_with", "requirement", "solve", "step_of"]

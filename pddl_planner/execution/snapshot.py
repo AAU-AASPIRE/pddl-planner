@@ -20,6 +20,7 @@ import urllib.request
 from typing import Callable, Iterable, Optional
 
 from aas_model.constants import LAB
+from modplan.execution import element_identity
 
 from .tree import STATE, VOCABULARY
 
@@ -51,24 +52,24 @@ def value(term: dict):
 
 
 def places(envs: Iterable[dict], kinds: Iterable[str]) -> dict[str, str]:
-    """The places of the line: `<submodel id>#<idShortPath>` of every element whose supplemental semanticId is one of
-    `kinds` -> that kind."""
+    """The places of the line: `<submodel id>#<idShortPath>` (as the DMP names them) of every element whose
+    supplemental semanticId is one of `kinds` -> that kind."""
     kinds, found = set(kinds), {}
 
-    def walk(elements, prefix, sm):
-        for e in elements or []:
-            if not isinstance(e, dict) or "idShort" not in e:
+    def walk(elements, parts, sm, listed=False):
+        for i, e in enumerate(elements or []):
+            if not isinstance(e, dict) or not (listed or "idShort" in e):
                 continue
-            path = f"{prefix}/{e['idShort']}" if prefix else e["idShort"]
+            here = [*parts, str(i) if listed else e["idShort"]]
             for r in e.get("supplementalSemanticIds") or []:
                 for k in r.get("keys", []):
                     if k["value"] in kinds:
-                        found[f"{sm}#{path}"] = k["value"]
+                        found[element_identity(sm, here)] = k["value"]
             if isinstance(e.get("value"), list):
-                walk(e["value"], path, sm)
+                walk(e["value"], here, sm, e.get("modelType") == "SubmodelElementList")
     for env in envs:
         for sm in env.get("submodels", []):
-            walk(sm.get("submodelElements"), "", sm["id"])
+            walk(sm.get("submodelElements"), [], sm["id"])
     return found
 
 

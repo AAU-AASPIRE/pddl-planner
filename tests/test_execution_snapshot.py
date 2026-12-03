@@ -39,7 +39,7 @@ def _at(ds, subject, x, y):
 def _ids(line):
     shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
     module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements/Coordinates/TransferPoint"
+    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.TransferPoint"
     return shuttle, place
 
 
