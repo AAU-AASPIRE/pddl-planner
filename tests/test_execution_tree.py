@@ -49,21 +49,39 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
     move = actions[0]
     assert [c.tag for c in move] == ["Skill", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
-    # The weight the call answers is not written yet (bt-controller gives the tree no Skill output).
-    assert t.unwritten == ["CapabilityDescription/OfferedCapabilities/Filling/CapabilityRelations/EffectSet/End/Term_01"]
+    # The weight the call answers is written after it, from what the Skill put on the blackboard.
+    assert node.get("results") == "a02_" and t.unwritten == []
+    update = fill.find("Switch2/Sequence/Update")
+    assert "$out_weight" in update.get("update") and "out_weight={a02_Weight}" in update.get("bindings")
+    assert "invocation={a02_invocation}" in update.get("bindings")
 
 
-def _bind(text: str, bindings: str | None) -> str:
-    """What bt-controller's bindQuery does: each $name its IRI ({unit}: the unit's)."""
-    values = dict(pair.split("=", 1) for pair in (bindings or "").split(";") if pair)
-    return re.sub(r"\$(\w+)", lambda m: "<" + values[m.group(1)].replace("{unit}", UNIT) + ">", text)
+WRITER = "bt:test"
+TIME = '"2026-12-03T10:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime>'
+
+
+def _bind(text: str, bindings: str | None, blackboard: dict) -> str:
+    """What bt-controller does: each $name its term, {key} what the blackboard holds (text an IRI, a number a literal);
+    an Update also binds $writer and $time."""
+    terms = {"writer": json.dumps(WRITER), "time": TIME}
+    for pair in (bindings or "").split(";"):
+        if pair:
+            name, value = pair.split("=", 1)
+            if value.startswith("{"):
+                value = blackboard[value[1:-1]]
+            terms[name] = f'"{float(value)!r}"^^<http://www.w3.org/2001/XMLSchema#double>' if isinstance(value, float) else f"<{value}>"
+    return re.sub(r"\$(\w+)", lambda m: terms[m.group(1)], text)
 
 
 class _Run:
-    """Ticks the tree once, as the controller would on a store where every call succeeds with `outcome`."""
+    """Ticks the tree once, as the controller would on a store where every call succeeds with `outcome` and answers
+    `outputs`."""
 
-    def __init__(self, store, outcome="InTolerance"):
+    def __init__(self, store, outcome="InTolerance", outputs=None):
         self.store, self.outcome, self.log = store, outcome, []
+        self.outputs = {"Weight": 2.02} if outputs is None else outputs
+        self.blackboard = {"unit": UNIT}
+        self.calls = 0
 
     def tick(self, node) -> bool:
         tag = node.tag
@@ -74,14 +92,19 @@ class _Run:
             child = list(node)[cases.index(self.outcome)] if self.outcome in cases else list(node)[-1]
             return self.tick(child)
         if tag in ("Predicate", "AwaitQuery"):
-            holds = bool(self.store.query(_bind(node.get("query"), node.get("bindings"))).askAnswer)
+            holds = bool(self.store.query(_bind(node.get("query"), node.get("bindings"), self.blackboard)).askAnswer)
             self.log.append((node.get("name"), holds))
             return holds
         if tag == "Update":
-            self.store.update(_bind(node.get("update"), node.get("bindings")))
+            self.store.update(_bind(node.get("update"), node.get("bindings"), self.blackboard))
             self.log.append((node.get("name"), True))
             return True
         if tag == "Skill":
+            self.calls += 1
+            prefix = node.get("results")
+            if prefix:
+                self.blackboard.update({prefix + k: v for k, v in self.outputs.items()})
+                self.blackboard[prefix + "invocation"] = f"urn:uuid:call-{self.calls}"
             self.log.append((node.get("name"), True))
             return True
         if tag == "AlwaysFailure":
@@ -117,7 +140,17 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     assert state.value(unit, lab.Weighed).toPython() is True
     assert state.value(unit, lab.FillResult) == lab.InTolerance
     assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) == unit
-
+    assert float(state.value(unit, lab.FillWeight)) == 2.02
+    # Each value has one provenance record, keyed as the DMP keys it: the last write's writer, time and call.
+    import hashlib
+    prov, rec = store.graph(rdflib.URIRef(STATE + "/provenance")), rdflib.Namespace("https://smartproductionlab.aau.dk/dmp/state#")
+    record = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}ContentVolume".encode()).hexdigest())
+    assert prov.value(record, rec.subject) == unit and prov.value(record, rec.property) == lab.ContentVolume
+    assert str(prov.value(record, rec.writer)) == WRITER and prov.value(record, rec.source) == rdflib.URIRef("urn:uuid:call-3")
+    assert len(list(prov.triples((record, rec.time, None)))) == 1
+    # Admission is no call: its record has the writer and the time, and no source.
+    admitted = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}HeldBy".encode()).hexdigest())
+    assert str(prov.value(admitted, rec.writer)) == WRITER and prov.value(admitted, rec.source) is None
 
 def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     import rdflib

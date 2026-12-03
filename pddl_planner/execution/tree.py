@@ -15,8 +15,13 @@ values and what the snapshot gave of it, such as the shuttle holding it). Then p
 
 An effect on an observed or derived variable is not written (4.1): the tree waits until the store shows it (a derived
 Location: the carrier's projected position within the place kind's `lab:placeTolerance` of the place's, D36). A value
-only the call gives (an output) is not written yet: bt-controller gives the tree no output of a Skill; it is in
-`Tree.unwritten`, as it is in the LossReport.
+only the call gives (an output: Filling's `FillWeight := Weight`) is written after the call from the blackboard, where
+the Skill puts its answer (`results="aNN_"`: `aNN_Weight`, `aNN_invocation`). Before the call there is none:
+such an effect, or a `measured` one, is in `Tree.unwritten`.
+
+Every asserted value is written with its provenance record (aas-model's execution model, section 13): in
+`…/state/provenance`, `urn:dmp:state:<sha-256(subject, newline, property)>` with the subject, the property, the
+writer and time the Update node binds (`$writer`, `$time`) and, after a call, the call as its source.
 """
 from __future__ import annotations
 
@@ -33,6 +38,8 @@ from .skill import capability_reference, parameters, skill, subject as skill_sub
 
 STATE = "https://smartproductionlab.aau.dk/state"
 VOCABULARY = f"{STATE}/vocabulary"
+PROVENANCE = f"{STATE}/provenance"
+RECORD = "https://smartproductionlab.aau.dk/dmp/state#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 LOCATION, ABSOLUTE_X, ABSOLUTE_Y, PLACE_TOLERANCE = (f"{LAB}{n}" for n in ("Location", "AbsoluteX", "AbsoluteY", "placeTolerance"))
 COMPARISONS = {"eq": "=", "neq": "!=", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}
@@ -70,8 +77,9 @@ def name_of(subject) -> str:
 class _Scope:
     """One action's subjects: their variables, what they are bound to, and the state variables' kinds."""
 
-    def __init__(self, compiler: "_TreeCompiler", step: Step):
+    def __init__(self, compiler: "_TreeCompiler", step: Step, results: Optional[str] = None):
         self.c, self.step, self.capability = compiler, step, step.capability
+        self.results = results                          # the Skill's blackboard prefix, once the call has answered
         self.used: dict[str, str] = {}                  # variable -> IRI or {key}
         self.n = 0
 
@@ -114,9 +122,20 @@ class _Scope:
             call = self.capability.call
             source = next((i for i in (call.inputs if call else ()) if i.target == f"{operand.operation}/{operand.variable}"), None)
             if operand.output or source is None:
-                raise _Output(operand.variable)
+                if self.results is None:
+                    raise _Output(operand.variable)
+                name = "out_" + re.sub(r"[^A-Za-z0-9_]", "_", operand.variable).lower()
+                self.used[name] = "{" + self.results + operand.variable + "}"
+                return f"${name}"
             return self.value(source.operand, numeric=numeric)
         raise Refused(f"{self.capability.path}: {type(operand).__name__} in a query")
+
+    def source(self) -> Optional[str]:
+        """The provenance's source: the call, once it has answered."""
+        if self.results is None:
+            return None
+        self.used["invocation"] = "{" + self.results + "invocation}"
+        return "$invocation"
 
     def kind(self, index: int, prop: str) -> str:
         return self.c.kind(self.bound(index), prop)
@@ -264,20 +283,12 @@ class _TreeCompiler:
                     awaits.append(self.ask([condition], scope))
                     continue
                 numeric = self.value_type(e.property) == "number"
-                g = f"<{STATE}>"
-                old = scope.fresh("old")
                 if e.op == "clear":
-                    operations.append(f"DELETE WHERE {{ GRAPH {g} {{ {s} {p} {old} }} }}")
+                    operations.append(write(s, p, None, scope))
                 elif e.op == "assign":
-                    value = scope.value(e.operand, numeric=numeric)
-                    operations.append(f"DELETE {{ GRAPH {g} {{ {s} {p} {old} }} }} INSERT {{ GRAPH {g} {{ {s} {p} {value} }} }} "
-                                      f"WHERE {{ OPTIONAL {{ GRAPH {g} {{ {s} {p} {old} }} }} }}")
+                    operations.append(write(s, p, scope.value(e.operand, numeric=numeric), scope))
                 elif e.op in ("increase", "decrease"):
-                    value = scope.value(e.operand, numeric=True)
-                    new = scope.fresh("new")
-                    sign = "+" if e.op == "increase" else "-"
-                    operations.append(f"DELETE {{ GRAPH {g} {{ {s} {p} {old} }} }} INSERT {{ GRAPH {g} {{ {s} {p} {new} }} }} "
-                                      f"WHERE {{ GRAPH {g} {{ {s} {p} {old} }} BIND({old} {sign} {value} AS {new}) }}")
+                    operations.append(write(s, p, (("+" if e.op == "increase" else "-"), scope.value(e.operand, numeric=True)), scope))
                 else:
                     raise Refused(f"{e.path}: {e.op}")
             except _Output:
@@ -294,15 +305,15 @@ class _TreeCompiler:
             attrib["bindings"] = scope.bindings()
         return ET.Element(tag, {k: v for k, v in attrib.items() if v is not None})
 
-    def apply(self, parent: ET.Element, terms, step: Step, label: str) -> None:
-        scope = _Scope(self, step)
+    def apply(self, parent: ET.Element, terms, step: Step, label: str, results: Optional[str] = None) -> None:
+        scope = _Scope(self, step, results)
         update, awaits = self.effects(terms, scope)
         if update:
             parent.append(self.node("Update", scope, name=label, update=update))
         for query in awaits:
             parent.append(self.node("AwaitQuery", scope, name=f"{label} shown", query=query))
 
-    def skill(self, step: Step, name: str) -> ET.Element:
+    def skill(self, step: Step, name: str, results: str) -> ET.Element:
         from modplan.execution import model as m
         capability = step.capability
         subjects = []
@@ -315,7 +326,9 @@ class _TreeCompiler:
             else:
                 subjects.append(skill_subject(id=step.bound[i]))
         resolved = parameters(capability, self.envs, {i: v for i, v in step.bound.items() if v != UNIT_KEY})
-        return skill(self.env(capability.aas), capability.path, subjects, resolved, name=name)
+        node = skill(self.env(capability.aas), capability.path, subjects, resolved, name=name)
+        node.set("results", results)
+        return node
 
     def action(self, step: Step, index: int) -> ET.Element:
         from modplan.execution import model as m
@@ -328,7 +341,8 @@ class _TreeCompiler:
             seq.append(self.node("Predicate", scope, name="Pre", query=pre))
         if capability.start:
             self.apply(seq, capability.start, step, "Start")
-        node = self.skill(step, step.action)
+        results = f"a{index:02d}_"
+        node = self.skill(step, step.action, results)
         if capability.invariant:
             scope = _Scope(self, step)
             invariant = self.ask(capability.invariant, scope)
@@ -342,13 +356,13 @@ class _TreeCompiler:
         end = [t for t in capability.end if not isinstance(t, m.OneOf)]
         oneof = next((t for t in capability.end if isinstance(t, m.OneOf)), None)
         if oneof is None:
-            self.apply(seq, end, step, "End")
+            self.apply(seq, end, step, "End", results)
         else:
             cases = {f"case_{i + 1}": o.id for i, o in enumerate(oneof.outcomes)}
             switch = ET.SubElement(seq, f"Switch{len(oneof.outcomes)}", {"variable": "{outcome}", **cases})
             for o in oneof.outcomes:
                 branch = ET.SubElement(switch, "Sequence", {"name": o.id})
-                self.apply(branch, [*end, *o.effects], step, f"End {o.id}")
+                self.apply(branch, [*end, *o.effects], step, f"End {o.id}", results)
                 if step.outcome is None or o.id != step.outcome.id:
                     ET.SubElement(branch, "AlwaysFailure", {"name": f"{o.id}: not planned, replan"})
             ET.SubElement(switch, "AlwaysFailure", {"name": "an outcome the capability does not declare"})
@@ -362,9 +376,31 @@ class _TreeCompiler:
     def admit(self) -> Optional[ET.Element]:
         if not self.compiled.unit:
             return None
-        triples = " ".join(f"$unit <{p}> {literal(v)} ." for p, v in sorted(self.compiled.unit.items()) if v is not None)
-        update = f"INSERT DATA {{ GRAPH <{STATE}> {{ {triples} }} }}"
+        scope = _Scope(self, Step("admit", None, {}))
+        update = " ;\n".join(write("$unit", f"<{p}>", literal(v), scope)
+                              for p, v in sorted(self.compiled.unit.items()) if v is not None)
         return ET.Element("Update", {"name": "Admit the unit", "update": update, "bindings": f"unit={UNIT_KEY}"})
+
+
+def write(s: str, p: str, value, scope: _Scope) -> str:
+    """One update operation that sets the variable (subject `s`, property `p`, SPARQL terms) and replaces its
+    provenance record: `value` a term, None to clear it, or (sign, term) to add to the value it has (none: unchanged,
+    as unknown plus anything is unknown)."""
+    old, new, record, rp, ro = (scope.fresh(n) for n in ("old", "new", "record", "rp", "ro"))
+    g, pg = f"<{STATE}>", f"<{PROVENANCE}>"
+    source = scope.source()
+    fields = f"{record} <{RECORD}subject> {s} ; <{RECORD}property> {p} ; <{RECORD}writer> $writer ; <{RECORD}time> $time" + \
+        (f" ; <{RECORD}source> {source}" if source else "")
+    where_old = f"GRAPH {g} {{ {s} {p} {old} }}"
+    if isinstance(value, tuple):
+        sign, term = value
+        inserted, where = new, f"{where_old} BIND({old} {sign} {term} AS {new})"
+    else:
+        inserted, where = value, f"OPTIONAL {{ {where_old} }}"
+    insert = (f"GRAPH {g} {{ {s} {p} {inserted} }} " if inserted is not None else "") + f"GRAPH {pg} {{ {fields} }}"
+    return (f"DELETE {{ GRAPH {g} {{ {s} {p} {old} }} GRAPH {pg} {{ {record} {rp} {ro} }} }} INSERT {{ {insert} }} "
+            f"WHERE {{ {where} BIND(IRI(CONCAT(\"urn:dmp:state:\", SHA256(CONCAT(STR({s}), \"\\n\", STR({p}))))) AS {record}) "
+            f"OPTIONAL {{ GRAPH {pg} {{ {record} {rp} {ro} }} }} }}")
 
 
 def tree(compiled: Compiled, plan: Sequence[Step], envs: Sequence[dict], product: dict, reading,
@@ -382,4 +418,4 @@ def tree(compiled: Compiled, plan: Sequence[Step], envs: Sequence[dict], product
     return Tree(root, compiler.unwritten)
 
 
-__all__ = ["STATE", "Tree", "VOCABULARY", "literal", "tree"]
+__all__ = ["PROVENANCE", "STATE", "Tree", "VOCABULARY", "literal", "tree", "write"]
