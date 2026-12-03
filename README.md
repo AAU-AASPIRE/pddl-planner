@@ -13,7 +13,7 @@ Planning (`third_party/unified-planning`, a fork with non-deterministic planning
 | Where | What |
 | --- | --- |
 | `pddl_planner/step0_validation` … `step7_process_aas_publishing` | The pipeline, one package per step (`Planner.` in AP2030-UNS) |
-| `pddl_planner/execution` | The planner on the execution model, beside the old pipeline (phase 6, begun 3 Dec 2026): the Production Sequence as ordering constraints of a UP problem, and the behaviour tree's `Skill` node for bt-controller with the inputs the planner resolves (`parameters`); reads the AASs with aaspire-tools' `modplan.execution` |
+| `pddl_planner/execution` | The planner on the execution model, beside the old pipeline (phase 6, begun 3 Dec 2026); reads the AASs with aaspire-tools' `modplan.execution`. `problem.py`: the line's UP problem (PDDL 2.1 numeric) with its LossReport, solved by ENHSP; `tree.py`: the plan as bt-controller's tree, conditions and effects as SPARQL over the state store; `policy.py`: the Process AAS's Policy with the tree as a Blob; `sequence.py`: the Production Sequence as ordering constraints; `skill.py`: the `Skill` node with what the planner resolves of the Call |
 | `pddl_planner/production_planner_service.py` | The service: planning requests over MQTT |
 | `pddl_planner/templates/`, `pddl_planner/bt_simulation/` | BT templates, simulating a tree |
 | `examples/`, `experiments/`, `output/` | Examples, the evaluation's experiments, their output |
