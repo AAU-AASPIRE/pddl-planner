@@ -145,6 +145,7 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     assert state.value(unit, lab.FillResult) == lab.InTolerance
     assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) == unit
     assert float(state.value(unit, lab.FillWeight)) == 2.02
+    assert float(state.value(unit, lab.RimHeight)) == 35.0                 # admitted: a constant of the vial a Call reads
     # Each value has one provenance record, keyed as the DMP keys it: the last write's writer, time and call.
     import hashlib
     prov, rec = store.graph(rdflib.URIRef(STATE + "/provenance")), rdflib.Namespace("https://smartproductionlab.aau.dk/dmp/state#")
