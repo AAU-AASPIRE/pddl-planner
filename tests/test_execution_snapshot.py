@@ -17,7 +17,7 @@ def store(line):
     rdflib = pytest.importorskip("rdflib")
     ds = rdflib.Dataset()
     ds.graph(rdflib.URIRef(STATE + "/vocabulary")).add(
-        (rdflib.URIRef(LAB + "TransferPoint"), rdflib.URIRef(LAB + "placeTolerance"), rdflib.Literal(5.0)))
+        (rdflib.URIRef(LAB + "ProcessingPoint"), rdflib.URIRef(LAB + "placeTolerance"), rdflib.Literal(5.0)))
     return ds
 
 
@@ -39,7 +39,7 @@ def _at(ds, subject, x, y):
 def _ids(line):
     shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
     module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.TransferPoint"
+    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.Fill"
     return shuttle, place
 
 

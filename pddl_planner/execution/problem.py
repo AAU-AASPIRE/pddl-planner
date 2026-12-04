@@ -4,7 +4,7 @@
 The first formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capability is one instantaneous action.
 
 - **Objects.** The unit (`unit`, its IRI is the tree's blackboard key `{unit}`), every AAS a capability names as a fixed
-  subject, every place (a coordinate whose supplemental semanticId is a place kind, as `lab:TransferPoint`), and the
+  subject, every place (a coordinate whose supplemental semanticId is a place kind, as `lab:ProcessingPoint`), and the
   vocabulary individuals effects assign (`lab:InTolerance`). Types follow the Type AASs (`aas_model.types`:
   PlanarShuttle under Shuttle under Resource), places their kind under `Place`, all under `Thing`.
 - **Fluents.** Only those a term reads or writes (D26). A number is a numeric fluent, a boolean a boolean one; an object
@@ -236,7 +236,7 @@ class _Compiler:
             for n in reversed(chain):
                 self._aas_type(n)
             return self.types[name]
-        return self._type(_name(_local(iri)), PLACE)    # a place kind (lab:TransferPoint)
+        return self._type(_name(_local(iri)), PLACE)    # a place kind (lab:ProcessingPoint)
 
     def _shell(self, env: dict) -> dict:
         return env["assetAdministrationShells"][0]

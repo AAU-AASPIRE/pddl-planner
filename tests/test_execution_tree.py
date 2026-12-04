@@ -117,15 +117,15 @@ def store(planned):
     rdflib = pytest.importorskip("rdflib")
     _, shuttle, line = planned
     module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.TransferPoint"
+    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.Fill"
     ds = rdflib.Dataset()
     state, vocabulary = ds.graph(rdflib.URIRef(STATE)), ds.graph(rdflib.URIRef(STATE + "/vocabulary"))
     lab = rdflib.Namespace(LAB)
-    # What the DMP projects: the shuttle 1 mm from the module's transfer point; the vocabulary's tolerance, 5 mm.
+    # What the DMP projects: the shuttle 1 mm from the module's fill point; the vocabulary's tolerance, 5 mm.
     for subject, x, y in ((place, 120.0, 240.0), (shuttle, 121.0, 240.0)):
         state.add((rdflib.URIRef(subject), lab.AbsoluteX, rdflib.Literal(x)))
         state.add((rdflib.URIRef(subject), lab.AbsoluteY, rdflib.Literal(y)))
-    vocabulary.add((lab.TransferPoint, lab.placeTolerance, rdflib.Literal(5.0)))
+    vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
     return ds
 
 
