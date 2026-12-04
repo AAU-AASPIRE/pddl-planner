@@ -409,7 +409,8 @@ class _Compiler:
                 if term.op not in ("assign", "clear"):
                     raise Refused(f"{term.path}: {term.op} on an object value")
                 old = olds[(term.property, term.subject.index)]   # the old value, a hidden parameter
-                action.add_effect(fluent(subject, old), False)
+                # the old value goes only when it is another: deleting and adding one atom would drop the add
+                action.add_effect(fluent(subject, old), False, condition=up.Not(up.Equals(old, value)))
                 action.add_effect(fluent(subject, value), True)
                 return
             value = self._value(term.operand, capability, subjects, numeric=kind == "number") if term.op != "clear" else None

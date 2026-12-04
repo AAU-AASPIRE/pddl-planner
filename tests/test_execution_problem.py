@@ -29,9 +29,10 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     reading, line, product, shuttle, module, place, batch = slice_
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     plan = solve(compiled)
-    assert [s.capability.path.split("/")[-1] for s in plan] == ["MoveToPosition", "Occupying", "Filling"]
-    move, occupy, fill = plan
-    assert move.bound == {0: shuttle, 1: place}
+    assert [s.capability.path.split("/")[-1] for s in plan] == ["Occupying", "Occupying", "MoveToPosition", "Filling"]
+    served, occupy, move, fill = plan
+    assert served.bound == {0: shuttle, 1: shuttle, 2: UNIT_KEY}          # the shuttle moves for the unit it serves
+    assert move.bound == {0: shuttle, 1: place, 2: UNIT_KEY}
     assert occupy.bound == {0: module, 1: shuttle, 2: UNIT_KEY}
     assert fill.bound == {0: module, 1: UNIT_KEY, 4: shuttle}
     assert fill.outcome.id == "InTolerance"

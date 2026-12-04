@@ -35,9 +35,9 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
     actions = unit.findall("Sequence")
-    assert [a.get("name") for a in actions] == ["00 planarTableShuttle1AAS_MoveToPosition", "01 FillingModuleAAS_Occupying",
-                                                "02 FillingModuleAAS_Filling"]
-    fill = actions[2]
+    assert [a.get("name") for a in actions] == ["00 planarTableShuttle1AAS_Occupying", "01 FillingModuleAAS_Occupying",
+                                                "02 planarTableShuttle1AAS_MoveToPosition", "03 FillingModuleAAS_Filling"]
+    fill = actions[3]
     assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch2"]
     node = fill.find("ReactiveSequence/Skill")
     assert node.get("call") == PINNED and json.loads(node.get("parameters")) == {"NestPosition": 70.0}
@@ -47,13 +47,13 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     switch = fill.find("Switch2")
     assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
-    move = actions[0]
-    assert [c.tag for c in move] == ["Skill", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
+    move = actions[2]
+    assert [c.tag for c in move] == ["Predicate", "Skill", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
     # The weight the call answers is written after it, from what the Skill put on the blackboard.
-    assert node.get("results") == "a02_" and t.unwritten == []
+    assert node.get("results") == "a03_" and t.unwritten == []
     update = fill.find("Switch2/Sequence/Update")
-    assert "$out_weight" in update.get("update") and "out_weight={a02_Weight}" in update.get("bindings")
-    assert "invocation={a02_invocation}" in update.get("bindings")
+    assert "$out_weight" in update.get("update") and "out_weight={a03_Weight}" in update.get("bindings")
+    assert "invocation={a03_invocation}" in update.get("bindings")
 
 
 WRITER = "bt:test"
@@ -126,6 +126,8 @@ def store(planned):
         state.add((rdflib.URIRef(subject), lab.AbsoluteX, rdflib.Literal(x)))
         state.add((rdflib.URIRef(subject), lab.AbsoluteY, rdflib.Literal(y)))
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
+    # And the shuttle's queue head, observed: the unit, as the device shows it once the shuttle is occupied.
+    state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(UNIT)))
     return ds
 
 
@@ -146,11 +148,11 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     prov, rec = store.graph(rdflib.URIRef(STATE + "/provenance")), rdflib.Namespace("https://smartproductionlab.aau.dk/dmp/state#")
     record = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}ContentVolume".encode()).hexdigest())
     assert prov.value(record, rec.subject) == unit and prov.value(record, rec.property) == lab.ContentVolume
-    assert str(prov.value(record, rec.writer)) == WRITER and prov.value(record, rec.source) == rdflib.URIRef("urn:uuid:call-3")
+    assert str(prov.value(record, rec.writer)) == WRITER and prov.value(record, rec.source) == rdflib.URIRef("urn:uuid:call-4")
     assert len(list(prov.triples((record, rec.time, None)))) == 1
-    # Admission is no call: its record has the writer and the time, and no source.
+    # Admission wrote HeldBy with no call; the shuttle's Occupying wrote it again (the same shuttle), so its record is that call's.
     admitted = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}HeldBy".encode()).hexdigest())
-    assert str(prov.value(admitted, rec.writer)) == WRITER and prov.value(admitted, rec.source) is None
+    assert str(prov.value(admitted, rec.writer)) == WRITER and prov.value(admitted, rec.source) == rdflib.URIRef("urn:uuid:call-1")
 
 def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     import rdflib
