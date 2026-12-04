@@ -38,6 +38,8 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     assert [a.get("name") for a in actions] == ["00 planarTableShuttle1AAS_Occupying", "01 FillingModuleAAS_Occupying",
                                                 "02 planarTableShuttle1AAS_MoveToPosition", "03 FillingModuleAAS_Filling"]
     fill = actions[3]
+    names = [n.get("name") for n in unit.iter() if n.get("name")]
+    assert len(names) == len(set(names)) and fill.find("Predicate").get("name") == "03 Pre"   # BT.CPP keys nodes by name
     assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch2"]
     node = fill.find("ReactiveSequence/Skill")
     assert node.get("call") == PINNED and json.loads(node.get("parameters")) == {"NestPosition": 70.0}
@@ -161,7 +163,7 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     state.set((rdflib.URIRef(shuttle), rdflib.URIRef(LAB + "AbsoluteX"), rdflib.Literal(200.0)))
     run = _Run(store)
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    assert run.log[-1] == ("End shown", False)
+    assert run.log[-1] == ("02 End shown", False)
 
 
 def test_an_outcome_the_plan_did_not_choose_writes_its_effects_and_fails(planned, store):

@@ -339,7 +339,7 @@ class _TreeCompiler:
         if capability.start:
             self.apply(seq, capability.start, step, "Start")
         results = f"a{index:02d}_"
-        node = self.skill(step, step.action, results)
+        node = self.skill(step, f"{step.action} call", results)
         if capability.invariant:
             scope = _Scope(self, step)
             invariant = self.ask(capability.invariant, scope)
@@ -368,6 +368,9 @@ class _TreeCompiler:
             post = self.ask(capability.post, scope)
             if post:
                 seq.append(self.node("Predicate", scope, name="Post", query=post))
+        for node in seq.iter():                         # BT.CPP keys a node by its tree and name, not its parents: the
+            if node is not seq and node.get("name"):    # step's number keeps the Pre, End shown, ... of each step apart
+                node.set("name", f"{index:02d} {node.get('name')}")
         return seq
 
     def admit(self) -> Optional[ET.Element]:
