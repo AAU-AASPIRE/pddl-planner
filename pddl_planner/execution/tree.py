@@ -45,6 +45,10 @@ RECORD = "https://smartproductionlab.aau.dk/dmp/state#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 LOCATION, ABSOLUTE_X, ABSOLUTE_Y, PLACE_TOLERANCE = (f"{LAB}{n}" for n in ("Location", "AbsoluteX", "AbsoluteY", "placeTolerance"))
 COMPARISONS = {"eq": "=", "neq": "!=", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}
+OCCUPIED_BY = f"{LAB}OccupiedBy"
+REFUSED = "NotPermitted"       # the error a resource answers a claim with while another unit holds it (open question 24)
+CLAIM_WAIT_MS = 900_000        # how long a unit waits for a resource another unit holds: a skill's longest run (PT15M)
+CLAIM_RETRY_MS = 200           # the pause before a refused claim is made again
 
 
 @dataclass
@@ -273,6 +277,9 @@ class _TreeCompiler:
             p = f"<{e.property}>"
             kind = scope.kind(e.subject.index, e.property)
             try:
+                if kind == "observed" and e.op == "clear":
+                    awaits.append(self.cleared(e, scope))
+                    continue
                 if kind in ("observed", "derived"):
                     if e.op != "assign":
                         raise Refused(f"{e.path}: {e.op} on an {kind} variable")
@@ -291,6 +298,18 @@ class _TreeCompiler:
             except _Output:
                 self.skip(e.path)
         return (" ;\n".join(operations) if operations else None), awaits
+
+    def cleared(self, effect, scope: _Scope) -> str:
+        """The ASK a clear of an observed variable is awaited with: the store no longer shows the value Pre required of
+        it (Releasing: the module no longer serves this unit, though another may already have taken it), or, without
+        one, shows none."""
+        from modplan.execution import model as m
+        s, p = scope.var(effect.subject.index), f"<{effect.property}>"
+        required = next((t for t in _flat_conditions(scope.capability.pre) if isinstance(t, m.Condition)
+                         and t.op == "eq" and t.property == effect.property
+                         and t.subject.index == effect.subject.index), None)
+        value = scope.value(required.operand, numeric=False) if required is not None else scope.fresh()
+        return f"ASK {{ FILTER NOT EXISTS {{ GRAPH <{STATE}> {{ {s} {p} {value} }} }} }}"
 
     def skip(self, path: str) -> None:
         if path not in self.unwritten:
@@ -340,6 +359,9 @@ class _TreeCompiler:
             self.apply(seq, capability.start, step, "Start")
         results = f"a{index:02d}_"
         node = self.skill(step, f"{step.action} call", results)
+        claimed = self.claimed(step)
+        if claimed is not None:
+            node = self.claim(node, step, claimed)
         if capability.invariant:
             scope = _Scope(self, step)
             invariant = self.ask(capability.invariant, scope)
@@ -373,6 +395,49 @@ class _TreeCompiler:
                 node.set("name", f"{index:02d} {node.get('name')}")
         return seq
 
+    def claimed(self, step: Step) -> Optional[int]:
+        """The subject a capability claims for the unit: its End makes the subject `OccupiedBy` the unit, observed (the
+        resource reports whom it serves). Several units of a batch run at once, each planned as if alone, so the
+        resource may be another's when the step comes."""
+        from modplan.execution import model as m
+        for term in _flat_effects(step.capability.end):
+            if (term.property == OCCUPIED_BY and term.op == "assign" and isinstance(term.operand, m.SubjectRef)
+                    and step.bound.get(term.operand.index) == UNIT_KEY
+                    and self.kind(step.bound.get(term.subject.index), OCCUPIED_BY) == "observed"):
+                return term.subject.index
+        return None
+
+    def claim(self, call: ET.Element, step: Step, subject: int) -> ET.Element:
+        """The call of a claiming step, made once no other unit holds the resource; called again when the resource
+        refuses it (`NotPermitted`: another unit took it first), any other failure fails the unit (open question 24)."""
+        scope = _Scope(self, step)
+        r, u = scope.var(subject), scope.var(self.unit_subject(step))
+        free = (f"ASK {{ FILTER NOT EXISTS {{ GRAPH <{STATE}> {{ {r} <{OCCUPIED_BY}> ?other }} "
+                f"FILTER(?other != {u}) }} }}")
+        seq = ET.Element("Sequence", {"name": "Claim"})
+        ET.SubElement(seq, "Script", {"name": "Claim begins", "code": "claim_failed:=false"})
+        retry = ET.SubElement(seq, "RetryUntilSuccessful", {"name": "Until the resource takes the unit",
+                                                             "num_attempts": "-1"})
+        attempt = ET.SubElement(retry, "Fallback", {"name": "Claim attempt"})
+        call_seq = ET.SubElement(attempt, "Sequence", {"name": "Claim when free"})
+        ET.SubElement(call_seq, "Script", {"name": "Claim clears the error", "code": "error:=''"})
+        call_seq.append(self.node("AwaitQuery", scope, name="Free of other units", query=free,
+                                  timeout_ms=str(CLAIM_WAIT_MS)))
+        call_seq.append(call)
+        failed = ET.SubElement(attempt, "Sequence", {"name": "Claim failed otherwise"})
+        ET.SubElement(failed, "ScriptCondition", {"name": "Not a refusal", "code": f"error != '{REFUSED}'"})
+        ET.SubElement(failed, "Script", {"name": "Claim gives up", "code": "claim_failed:=true"})
+        # Refused: the store does not show the other unit's claim yet (the DMP projects it a moment later); again soon
+        pause = ET.SubElement(attempt, "Sequence", {"name": "Claim refused"})
+        ET.SubElement(pause, "Sleep", {"name": "Claim pauses", "msec": str(CLAIM_RETRY_MS)})
+        ET.SubElement(pause, "AlwaysFailure", {"name": "Claim again"})
+        ET.SubElement(seq, "ScriptCondition", {"name": "Claimed", "code": "claim_failed == false"})
+        return seq
+
+    @staticmethod
+    def unit_subject(step: Step) -> int:
+        return next(i for i, v in step.bound.items() if v == UNIT_KEY)
+
     def admit(self) -> Optional[ET.Element]:
         if not self.compiled.unit:
             return None
@@ -380,6 +445,27 @@ class _TreeCompiler:
         update = " ;\n".join(write("$unit", f"<{p}>", literal(v), scope)
                               for p, v in sorted(self.compiled.unit.items()) if v is not None)
         return ET.Element("Update", {"name": "Admit the unit", "update": update, "bindings": f"unit={UNIT_KEY}"})
+
+
+def _flat_conditions(terms):
+    from modplan.execution import model as m
+    for t in terms:
+        if isinstance(t, m.And):
+            yield from _flat_conditions(t.terms)
+        else:
+            yield t
+
+
+def _flat_effects(terms):
+    from modplan.execution import model as m
+    for t in terms:
+        if isinstance(t, m.And):
+            yield from _flat_effects(t.terms)
+        elif isinstance(t, m.OneOf):
+            for o in t.outcomes:
+                yield from _flat_effects(o.effects)
+        elif isinstance(t, m.Effect):
+            yield t
 
 
 def write(s: str, p: str, value, scope: _Scope) -> str:

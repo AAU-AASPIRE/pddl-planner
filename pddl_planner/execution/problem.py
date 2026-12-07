@@ -36,6 +36,7 @@ THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
 # The capability sets a line plans with; the auxiliary ones are a module's own steps, transport excepted.
 PLANNED_SETS = ("OfferedCapabilities", "ModuleControl")
 TRANSPORTING = f"{LAB}Transporting"
+OCCUPIED_BY = f"{LAB}OccupiedBy"
 
 
 class Refused(ValueError):
@@ -490,8 +491,19 @@ class _Compiler:
         actions = dict(self._action(c) for c in capabilities)
         for term in goal.condition:
             self.problem.add_goal(self._condition(term, _GoalScope(goal), {0: self.unit}))
+        self._released()
         unit = self._initial()
         return Compiled(self.problem, actions, dict(self.iris), self.losses, unit=unit)
+
+    def _released(self):
+        """A unit's plan ends with every resource it occupied released (D35: its claim lasts from Occupy to Release),
+        whatever the product's goal says: no resource of the line is still `OccupiedBy` the unit."""
+        if OCCUPIED_BY not in self.fluents:
+            return
+        fluent, _ = self.fluents[OCCUPIED_BY]
+        for iri, obj in self.objects.items():
+            if iri not in (NOTHING, UNIT_KEY) and self._env(iri) is not None:
+                self.problem.add_goal(self.up.Not(fluent(obj, self.unit)))
 
     def _initial(self):
         up = self.up

@@ -35,8 +35,9 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
     actions = unit.findall("Sequence")
-    assert [a.get("name") for a in actions] == ["00 planarTableShuttle1AAS_Occupying", "01 FillingModuleAAS_Occupying",
-                                                "02 planarTableShuttle1AAS_MoveToPosition", "03 FillingModuleAAS_Filling"]
+    assert [a.get("name") for a in actions][:4] == ["00 planarTableShuttle1AAS_Occupying", "01 planarTableShuttle1AAS_MoveToPosition",
+                                                    "02 FillingModuleAAS_Occupying", "03 FillingModuleAAS_Filling"]
+    assert sorted(a.get("name")[3:] for a in actions[4:]) == ["FillingModuleAAS_Releasing", "planarTableShuttle1AAS_Releasing"]
     fill = actions[3]
     names = [n.get("name") for n in unit.iter() if n.get("name")]
     assert len(names) == len(set(names)) and fill.find("Predicate").get("name") == "03 Pre"   # BT.CPP keys nodes by name
@@ -49,13 +50,19 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     switch = fill.find("Switch2")
     assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
-    move = actions[2]
+    move = actions[1]
     assert [c.tag for c in move] == ["Predicate", "Skill", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
     # The weight the call answers is written after it, from what the Skill put on the blackboard.
     assert node.get("results") == "a03_" and t.unwritten == []
     update = fill.find("Switch2/Sequence/Update")
     assert "$out_weight" in update.get("update") and "out_weight={a03_Weight}" in update.get("bindings")
     assert "invocation={a03_invocation}" in update.get("bindings")
+
+
+def _script(text: str):
+    """A value of BT.CPP's scripting language, as the tree writes them: a quoted string, true or false."""
+    text = text.strip()
+    return {"true": True, "false": False}.get(text, text.strip("'"))
 
 
 WRITER = "bt:test"
@@ -79,8 +86,9 @@ class _Run:
     """Ticks the tree once, as the controller would on a store where every call succeeds with `outcome` and answers
     `outputs`."""
 
-    def __init__(self, store, outcome="InTolerance", outputs=None):
+    def __init__(self, store, outcome="InTolerance", outputs=None, refused=None):
         self.store, self.outcome, self.log = store, outcome, []
+        self.refused = dict(refused or {})          # a Skill's name -> [errors it answers before it succeeds]
         self.outputs = {"Weight": 2.02} if outputs is None else outputs
         self.blackboard = {"unit": UNIT}
         self.calls = 0
@@ -101,8 +109,32 @@ class _Run:
             self.store.update(_bind(node.get("update"), node.get("bindings"), self.blackboard))
             self.log.append((node.get("name"), True))
             return True
+        if tag == "Script":
+            key, value = node.get("code").split(":=")
+            self.blackboard[key.strip()] = _script(value)
+            return True
+        if tag == "ScriptCondition":
+            key, op, value = re.match(r"(\w+)\s*(==|!=)\s*(.+)", node.get("code")).groups()
+            same = self.blackboard.get(key) == _script(value)
+            self.log.append((node.get("name"), same == (op == "==")))
+            return same == (op == "==")
+        if tag == "Sleep":
+            return True
+        if tag == "Fallback":
+            return any(self.tick(c) for c in node)
+        if tag == "RetryUntilSuccessful":
+            return any(self.tick(node[0]) for _ in range(5))
         if tag == "Skill":
             self.calls += 1
+            errors = self.refused.get(node.get("name"))
+            if errors:
+                self.blackboard["error"] = errors.pop(0)
+                self.log.append((node.get("name"), False))
+                return False
+            if node.get("name").endswith("Releasing call"):        # the device: it no longer serves the unit
+                import rdflib
+                device = rdflib.URIRef(json.loads(node.get("subjects"))[0]["id"])
+                self.store.graph(rdflib.URIRef(STATE)).remove((device, rdflib.URIRef(LAB + "OccupiedBy"), rdflib.URIRef(UNIT)))
             prefix = node.get("results")
             if prefix:
                 self.blackboard.update({prefix + k: v for k, v in self.outputs.items()})
@@ -137,13 +169,15 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     import rdflib
     t, shuttle, _ = planned
     run = _Run(store)
-    assert run.tick(t.xml.find("BehaviorTree/Sequence")), run.log
+    assert run.tick(t.xml.find("BehaviorTree/Sequence")), "\n".join(map(str, run.log))
     unit, lab = rdflib.URIRef(UNIT), rdflib.Namespace(LAB)
     state = store.graph(rdflib.URIRef(STATE))
     assert float(state.value(unit, lab.ContentVolume)) == 2.0
     assert state.value(unit, lab.Weighed).toPython() is True
     assert state.value(unit, lab.FillResult) == lab.InTolerance
-    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) == unit
+    # And it released what it occupied: neither the module nor the shuttle serves it any more.
+    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) is None
+    assert state.value(rdflib.URIRef(shuttle), lab.OccupiedBy) is None
     assert float(state.value(unit, lab.FillWeight)) == 2.02
     assert float(state.value(unit, lab.RimHeight)) == 35.0                 # admitted: a constant of the vial a Call reads
     # Each value has one provenance record, keyed as the DMP keys it: the last write's writer, time and call.
@@ -153,9 +187,10 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     assert prov.value(record, rec.subject) == unit and prov.value(record, rec.property) == lab.ContentVolume
     assert str(prov.value(record, rec.writer)) == WRITER and prov.value(record, rec.source) == rdflib.URIRef("urn:uuid:call-4")
     assert len(list(prov.triples((record, rec.time, None)))) == 1
-    # Admission wrote HeldBy with no call; the shuttle's Occupying wrote it again (the same shuttle), so its record is that call's.
+    # Admission wrote HeldBy with no call; the shuttle's Occupying and Releasing wrote it again (the same shuttle), so its
+    # record is the last of those calls, the Releasing (call 5).
     admitted = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}HeldBy".encode()).hexdigest())
-    assert str(prov.value(admitted, rec.writer)) == WRITER and prov.value(admitted, rec.source) == rdflib.URIRef("urn:uuid:call-1")
+    assert str(prov.value(admitted, rec.writer)) == WRITER and prov.value(admitted, rec.source) == rdflib.URIRef("urn:uuid:call-5")
 
 def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     import rdflib
@@ -164,7 +199,31 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     state.set((rdflib.URIRef(shuttle), rdflib.URIRef(LAB + "AbsoluteX"), rdflib.Literal(200.0)))
     run = _Run(store)
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    assert run.log[-1] == ("02 End shown", False)
+    assert run.log[-1] == ("01 End shown", False)
+
+
+def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, store):
+    """Several units run at once, each planned as if alone: the shuttle refuses the claim while another unit has it
+    (NotPermitted, open question 24), and the tree waits until it is free and claims it again."""
+    t, *_ = planned
+    claim = t.xml.find("BehaviorTree/Sequence/Sequence/Sequence[@name='00 Claim']")
+    assert claim is not None and claim.find("RetryUntilSuccessful/Fallback/Sequence/AwaitQuery").get("timeout_ms") == "900000"
+    assert "FILTER(?other != $unit_received)" in claim.find(".//AwaitQuery").get("query")
+    run = _Run(store, refused={"00 planarTableShuttle1AAS_Occupying call": ["NotPermitted", "NotPermitted"]})
+    assert run.tick(t.xml.find("BehaviorTree/Sequence")), "\n".join(map(str, run.log))
+    assert [entry for entry in run.log if entry[0].startswith("00 planarTableShuttle1AAS_Occupying")] == [
+        ("00 planarTableShuttle1AAS_Occupying call", False), ("00 planarTableShuttle1AAS_Occupying call", False),
+        ("00 planarTableShuttle1AAS_Occupying call", True)]
+    # Only claims wait: the module's OccupiedBy is asserted in this example, so its Occupying is called as it is.
+    assert t.xml.find("BehaviorTree/Sequence/Sequence/Sequence[@name='02 Claim']") is None
+
+
+def test_a_claim_that_fails_otherwise_fails_the_unit(planned, store):
+    t, *_ = planned
+    run = _Run(store, refused={"00 planarTableShuttle1AAS_Occupying call": ["NotReady"]})
+    assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
+    assert run.log[-1] == ("00 Claimed", False)
+    assert sum(name == "00 planarTableShuttle1AAS_Occupying call" for name, _ in run.log) == 1
 
 
 def test_an_outcome_the_plan_did_not_choose_writes_its_effects_and_fails(planned, store):
