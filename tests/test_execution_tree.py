@@ -59,7 +59,8 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
     move = next(a for a in actions if a.get("name").endswith("_MoveToPosition"))
-    assert [c.tag for c in move] == ["Predicate", "Skill", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
+    assert [c.tag for c in move] == ["Predicate", "ReactiveSequence", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
+    assert move.find("ReactiveSequence/Skill") is not None                   # the shuttle is occupied while it moves (D45)
     # The weight the call answers is written after it, from what the Skill put on the blackboard.
     assert node.get("results") == f"a{n}_" and t.unwritten == []
     update = fill.find("Switch2/Sequence/Update")
