@@ -35,12 +35,14 @@ EXECUTION_EXAMPLES = _PLANNER_ROOT.parent / "aas-model" / "examples" / "aas"
 @_pytest.fixture(scope="session")
 def line() -> list[dict]:
     """The AASs of the vertical slice (phase 6): aas-model's filling module and its components, the vial and its batch,
-    the planar table and one shuttle; one environment each."""
+    the planar table, one shuttle and the unloading station (where the unit leaves the line, so the shuttle it occupied
+    can be released: plan D45, 4.14 step 4); one environment each."""
     _pytest.importorskip("modplan.execution")
     if not EXECUTION_EXAMPLES.exists():
         _pytest.skip("aas-model is not beside pddl-planner")
     from aas_model.resource_instances.systems.planar_table import planar_table
     from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
+    from aas_model.resource_instances.stations.unloading_station import unloading_station
     from aas_model.id_injector import inject_ids
     from modreg import model
 
@@ -48,7 +50,7 @@ def line() -> list[dict]:
         inject_ids(asset)
         return model.environment(asset)
     return [*(_json.loads(p.read_text(encoding="utf-8")) for p in sorted(EXECUTION_EXAMPLES.glob("*.json"))),
-            built(planar_table()), built(planar_shuttle_1())]
+            built(planar_table()), built(planar_shuttle_1()), built(unloading_station())]
 
 
 def by_id_short(envs: list[dict], id_short: str) -> dict:

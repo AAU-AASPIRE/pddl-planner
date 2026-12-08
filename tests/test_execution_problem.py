@@ -29,17 +29,24 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     reading, line, product, shuttle, module, place, batch = slice_
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     plan = solve(compiled)
-    assert [s.capability.path.split("/")[-1] for s in plan] == ["Occupying", "MoveToPosition", "Occupying", "Filling",
-                                                                "Releasing", "Releasing"]
-    served, move, occupy, fill, *released = plan
-    # A unit's plan ends with what it occupied released, though the product's goal does not ask for it (D35).
-    assert sorted(r.bound[0] for r in released) == sorted([module, shuttle])
-    assert all(r.bound[2] == UNIT_KEY for r in released)
-    assert served.bound == {0: shuttle, 1: shuttle, 2: UNIT_KEY}          # the shuttle moves for the unit it serves
+    step = {(s.bound[0], s.capability.path.split("/")[-1]): i for i, s in enumerate(plan)}
+    station = next(s.bound[0] for s in plan if s.capability.path.endswith("/Unloading"))
+    assert set(step) == {(shuttle, "Occupying"), (shuttle, "MoveToPosition"), (module, "Occupying"), (module, "Filling"),
+                         (module, "Releasing"), (station, "Occupying"), (station, "Unloading"), (station, "Releasing"),
+                         (shuttle, "Releasing")}
+    served, move, occupy, fill = (plan[step[k]] for k in ((shuttle, "Occupying"), (shuttle, "MoveToPosition"),
+                                                         (module, "Occupying"), (module, "Filling")))
+    assert served.bound == {0: shuttle, 1: UNIT_KEY}                      # the shuttle moves for the unit it serves
     assert move.bound == {0: shuttle, 1: place, 2: UNIT_KEY}
     assert occupy.bound == {0: module, 1: shuttle, 2: UNIT_KEY}
     assert fill.bound == {0: module, 1: UNIT_KEY, 4: shuttle}
     assert fill.outcome.id == "InTolerance"
+    assert step[(shuttle, "Occupying")] < step[(shuttle, "MoveToPosition")] < step[(module, "Filling")]
+    # A unit's plan ends with what it occupied released, though the product's goal does not ask for it (D35): the
+    # unloading station takes the unit out of the line, so the shuttle, which no longer holds it, can be let go (D45).
+    assert step[(module, "Filling")] < step[(station, "Occupying")] < step[(station, "Unloading")] \
+        < step[(station, "Releasing")]
+    assert step[(station, "Occupying")] < step[(shuttle, "Releasing")]
 
 
 def test_what_it_relaxed_is_reported(slice_):
