@@ -69,9 +69,9 @@ def test_filling_is_nondeterministic_and_its_volume_a_finite_domain(setting):
     kind = compiled.problem.kind
     assert kind.has_non_deterministic_effects() and not kind.has_real_fluents() and not kind.has_increase_effects()
     action = next(a for a in compiled.problem.actions if a.name.endswith("_Filling"))
-    assert [g.labels for g in action.oneof_effects] == [("InTolerance", "OutOfTolerance", "Underfilled")]
+    assert [g.labels for g in action.oneof_effects] == [("InTolerance", "OutOfTolerance")]
     info = compiled.actions[action.name]
-    assert info.outcome is None and [o.id for o in info.oneofs[0].outcomes] == ["InTolerance", "OutOfTolerance", "Underfilled"]
+    assert info.outcome is None and [o.id for o in info.oneofs[0].outcomes] == ["InTolerance", "OutOfTolerance"]
     names = {o.name for o in compiled.problem.all_objects}
     assert {"n_0", "n_2"} <= names                    # ContentVolume: 0 before, the required 2 after
     assert not any(l.construct == "oneOf" for l in compiled.losses)
@@ -144,9 +144,9 @@ def test_the_good_or_rejected_goal_becomes_goal_actions(setting):
 
 
 @needs_pr2
-def test_without_topping_up_and_rejecting_there_is_no_strong_policy(setting):
+def test_without_rejecting_there_is_no_strong_policy(setting):
     from pddl_planner.execution.problem import FOND, solve_policy
-    recovery = ("ToppingUp", "Scrap")
+    recovery = ("Scrap",)
     reading, line, product, initial, batch = setting
     from pddl_planner.execution.problem import compile_problem, planned_with
     capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith(recovery)]
@@ -156,13 +156,13 @@ def test_without_topping_up_and_rejecting_there_is_no_strong_policy(setting):
 
 
 @needs_pr2
-def test_underfilled_is_topped_up_once_and_out_of_tolerance_rejected(setting):
+def test_a_unit_out_of_tolerance_is_rejected_at_once(setting):
     from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
     policy = solve_policy(compile_(setting, FOND))
     assert policy.is_strong_cyclic
     used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "ToppingUp", "Scrap", "Unloading"} <= used
+    assert {"Filling", "Scrap", "Unloading"} <= used and "ToppingUp" not in used
 
 
 def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
@@ -183,7 +183,7 @@ def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
     assert sum("intolerance" in e.lower() and e.endswith(":= true") for e in effects) == 1
     assert any("weighed" in e.lower() and "false" in e.lower() for e in effects)
     assert {l.path.rsplit("#", 1)[-1] for l in compiled.losses if l.construct == "oneOf" and "Filling" in l.path} == \
-        {"Underfilled", "OutOfTolerance", "Open"}
+        {"OutOfTolerance", "Open"}
 
 
 @pytest.fixture(scope="module")
@@ -201,13 +201,12 @@ def _order(graph):
 
 @needs_pr2
 def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_graph):
-    """Filling branches three ways; topping up joins the in-tolerance and out-of-tolerance branches (a node runs when one
-    edge into it holds, 17.2); each branch keeps its hand-over overlapping; no goal action is a leaf."""
+    """Filling branches two ways, in tolerance to unloading, out of it to Scrap; each branch keeps its hand-over
+    overlapping; no goal action is a leaf."""
     assert policy_graph.findings == ()
     assert _order(policy_graph.graph) == [
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
-        ("Filling", "ToppingUp", "Underfilled"),
         ("MoveToPosition", "Filling", None),
         ("Occupying_FillingModule", "Filling", None),
         ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
@@ -218,13 +217,11 @@ def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_gr
         ("Releasing_FillingModule", "Occupying_UnloadingStation", None),
         ("Releasing_FillingModule_2", "Occupying_UnloadingStation_2", None),
         ("Scrap", "Releasing_UnloadingStation_2", None),
-        ("ToppingUp", "Releasing_FillingModule", "InTolerance"),
-        ("ToppingUp", "Releasing_FillingModule_2", "OutOfTolerance"),
         ("Unloading", "Releasing_UnloadingStation", None)]
     steps = policy_graph.steps
     assert all(not s.action.startswith("reach_goal_") for s in steps.values())
-    topping = next(s for p, s in steps.items() if p.endswith("/ToppingUp"))
-    assert topping.capability.meaning == LAB + "ToppingUp"
+    scrap = next(s for p, s in steps.items() if p.endswith("/Scrap"))
+    assert scrap.capability.meaning == LAB + "Rejecting"
 
 
 @needs_pr2
@@ -233,13 +230,8 @@ def test_a_policy_that_loops_is_refused_until_repeat_until_is_written(setting, l
     from pddl_planner.execution.export import export_policy
     from pddl_planner.execution.problem import FOND, Refused, compile_problem, planned_with, solve_policy
     reading, _, product, initial, batch = setting
-    capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith(("ToppingUp", "Scrap"))]
-    from modplan.execution import model as m
-    empties = rejecting(setting)
-    unit, path = m.SubjectRef(1), empties.path
-    either = m.Or(tuple(m.Condition(f"{path}/Pre/{v}", m.Fluent(f"{path}/Pre/{v}/F", LAB + "FillResult", unit), "eq",
-                                    m.Literal("iri", LAB + v)) for v in ("OutOfTolerance", "Underfilled")))
-    loop = dataclasses.replace(empties, pre=(either,))
+    capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith("Scrap")]
+    loop = rejecting(setting)
     compiled = compile_problem(reading, line, product, initial, capabilities=[*capabilities, loop], batch=batch,
                                formalism=FOND)
     with pytest.raises(Refused, match="loops"):
@@ -253,8 +245,8 @@ def test_the_goal_reached_is_cleared_by_each_step_that_changes_what_a_disjunct_r
     compiled = compile_(setting, FOND)
     clearing = sorted(a.name for a in compiled.problem.actions
                       if any(e.fluent.fluent().name == "goal_reached_0" and e.value.is_false() for e in a.effects))
-    assert clearing and all(n.endswith(("Filling", "ToppingUp", "Scrap", "Unloading")) for n in clearing), clearing
-    assert "FillingModuleAAS_Filling" in clearing and "FillingModuleAAS_ToppingUp" in clearing
+    assert clearing and all(n.endswith(("Filling", "Scrap", "Unloading")) for n in clearing), clearing
+    assert "FillingModuleAAS_Filling" in clearing
 
 
 @needs_pr2
