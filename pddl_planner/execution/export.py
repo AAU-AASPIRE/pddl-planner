@@ -11,8 +11,9 @@ edges after its step. The writer puts the graph into the Process AAS.
 A FOND policy (``export_policy``, step 6d) is followed from the initial state as PR2's own validator runs it (the first
 rule whose condition holds and no forbidden state-action pair excludes), every outcome of a step branching into its own
 successor state: each outcome a guarded edge, a state reached on two paths a join (a node runs when one edge into it
-holds, 17.2). Between branching steps the chain of steps is deordered as a sequential plan is, from the state it starts
-in; the steps of a chain come before its branching step, so that only the guarded edges lead past it. The goal actions
+holds, 17.2). Between branching steps the chain of steps is deordered as a sequential plan is (its causal links and
+threats; unified planning's conversion reads no outcome, so a chain that branches or leads on has its steps before its
+last, and only the guarded edges lead past a branching step). The goal actions
 of a disjunctive goal (``GOAL_ACTION``) are passed through.
 
 Not yet: loops as Repeat/Until (a policy that returns to a state is refused), leaves grouped under the Bill of Process
@@ -177,20 +178,8 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
     error rule of section 17.8."""
     from modplan.execution.graph import Graph, Node
     chains, after = _chains(compiled, policy)
-    steps, order, pairs = [], set(), []
-    first, last = {}, {}                                # chain -> its steps without a predecessor in it; its last step
-    for c, (state, instances) in enumerate(chains):
-        base = len(steps)
-        steps.extend(step_of(compiled, a) for a in instances)
-        inside = {(base + i, base + j) for i, j in _chain_order(compiled, state, instances)}
-        end = base + len(instances) - 1
-        # A chain that others follow: its steps before its last, which alone leads on (a branching step guards the edges
-        # after it, so nothing may lead past it). The last chain of a branch keeps its own order.
-        if after[c]:
-            inside = _closed(inside | {(i, end) for i in range(base, end)})
-        order |= inside
-        first[c] = [i for i in range(base, end + 1) if not any((k, i) in inside for k in range(base, end + 1))]
-        last[c] = end
+    instances, order, first, last = _ordered(compiled, chains, after)
+    steps, pairs = [step_of(compiled, a) for a in instances], []
     names = _names(steps)
     shell, submodel, root = _structure(process)
     nodes, leaves = _leaves(steps, names, root, list(envs))
@@ -207,6 +196,25 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
     return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading)
 
 
+def _ordered(compiled: Compiled, chains: list, after: dict) -> tuple[list, set, dict, dict]:
+    """The chains' instances in one list, the order within each chain (pairs of indices), and per chain its steps
+    without a predecessor in it and its last step."""
+    instances, order, first, last = [], set(), {}, {}
+    for c, (_, chain) in enumerate(chains):
+        base = len(instances)
+        instances.extend(chain)
+        inside = {(base + i, base + j) for i, j in _chain_order(compiled, chain)}
+        end = base + len(chain) - 1
+        # A chain that others follow, or whose last step branches: its steps before its last, which alone leads on
+        # (nothing may lead past a guard), and which no step may follow unseen (the conversion reads no outcome).
+        if after[c] or getattr(chain[-1].action, "oneof_effects", None):
+            inside = _closed(inside | {(i, end) for i in range(base, end)})
+        order |= inside
+        first[c] = [i for i in range(base, end + 1) if not any((k, i) in inside for k in range(base, end + 1))]
+        last[c] = end
+    return instances, order, first, last
+
+
 def _chains(compiled: Compiled, policy) -> tuple[list, dict]:
     """The policy followed from the initial state, as chains of action instances between branching steps and joins:
     [(the state it starts in, [instances])], and per chain the chains after it ([(outcome label or None, chain)])."""
@@ -216,12 +224,13 @@ def _chains(compiled: Compiled, policy) -> tuple[list, dict]:
     initial = frozenset(f for f, v in problem.initial_values.items() if v.is_true())
 
     def rule(state):
+        from unified_planning.plans import ActionInstance
         for r in policy.policy:
             a = r.action_instance
             if _matches(r.condition, state) and not any(
                     _matches(f.condition, state) and f.action_instance.action == a.action
                     and f.action_instance.actual_parameters == a.actual_parameters for f in policy.fsaps):
-                return a
+                return ActionInstance(a.action, a.actual_parameters)    # its own: a rule may fire twice in a chain
         return None
 
     def settle(state):
@@ -252,6 +261,8 @@ def _chains(compiled: Compiled, policy) -> tuple[list, dict]:
         return state
 
     start = walk(initial)
+    if start not in graph:
+        raise Refused("the goal holds already: the policy has nothing for the unit to do")
     entering: dict = {}
     for s, (a, succ) in graph.items():
         for label, t in succ:
@@ -322,17 +333,14 @@ def _successors(problem, instance, state: frozenset) -> list:
     return [(label, apply([*action.effects, *outcome])) for label, outcome in zip(groups[0].labels, groups[0].outcomes)]
 
 
-def _chain_order(compiled: Compiled, state: frozenset, instances: list) -> set:
-    """The order a chain's causal links and threats need, from the state it starts in (as ``deorder``)."""
+def _chain_order(compiled: Compiled, instances: list) -> set:
+    """The order a chain's causal links and threats need (as ``deorder``: the conversion compares what each step reads
+    with what the others write, not the state the chain starts in, and reads no outcome)."""
     if len(instances) < 2:
         return set()
     from unified_planning.plans import PlanKind, SequentialPlan
-    problem = compiled.problem.clone()
-    em = problem.environment.expression_manager
-    for f in compiled.problem.initial_values:
-        problem.set_initial_value(f, em.TRUE() if f in state else em.FALSE())
-    plan = SequentialPlan(list(instances), problem.environment)
-    partial = plan.convert_to(PlanKind.PARTIAL_ORDER_PLAN, problem)
+    plan = SequentialPlan(list(instances), compiled.problem.environment)
+    partial = plan.convert_to(PlanKind.PARTIAL_ORDER_PLAN, compiled.problem)
     index = {id(a): i for i, a in enumerate(plan.actions)}
     after = {i: {index[id(b)] for b in partial.get_adjacency_list.get(a, [])} for i, a in enumerate(plan.actions)}
     return _closed({(i, j) for i, js in after.items() for j in js})

@@ -244,3 +244,50 @@ def test_a_policy_that_loops_is_refused_until_repeat_until_is_written(setting, l
                                formalism=FOND)
     with pytest.raises(Refused, match="loops"):
         export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))
+
+
+
+def test_the_goal_reached_is_cleared_by_each_step_that_changes_what_a_disjunct_reads(setting):
+    """A later step may undo the disjunct that reached the goal; releases and moves read nothing of it and stay apart."""
+    from pddl_planner.execution.problem import FOND
+    compiled = compile_(setting, FOND)
+    clearing = sorted(a.name for a in compiled.problem.actions
+                      if any(e.fluent.fluent().name == "goal_reached_0" and e.value.is_false() for e in a.effects))
+    assert clearing and all(n.endswith(("Filling", "ToppingUp", "Scrap", "Unloading")) for n in clearing), clearing
+    assert "FillingModuleAAS_Filling" in clearing and "FillingModuleAAS_ToppingUp" in clearing
+
+
+@needs_pr2
+def test_a_branching_last_step_stays_after_what_its_outcomes_could_undo():
+    """a needs p; b's outcome L1 deletes p, L2 does not; the goal is both done. The conversion reads no outcome, so b is
+    ordered after a by the chain's rule, not left beside it."""
+    from unified_planning.shortcuts import BoolType, InstantaneousAction, Problem
+    from pddl_planner.execution.export import _chains, _ordered
+    from pddl_planner.execution.problem import FOND, Compiled, solve_policy
+    problem = Problem("float")
+    p, done_a, done_b = (problem.add_fluent(n, BoolType(), default_initial_value=False) for n in ("p", "done_a", "done_b"))
+    a = InstantaneousAction("a")
+    a.add_precondition(p)
+    a.add_effect(done_a, True)
+    b = InstantaneousAction("b")
+    b.add_oneof_effect([[(p, False), (done_b, True)], [(done_b, True)]], labels=("L1", "L2"))
+    problem.add_actions([a, b])
+    problem.set_initial_value(p, True)
+    problem.add_goal(done_a)
+    problem.add_goal(done_b)
+    compiled = Compiled(problem, {}, {}, formalism=FOND)
+    chains, after = _chains(compiled, solve_policy(compiled))
+    instances, order, _, _ = _ordered(compiled, chains, after)
+    names = [i.action.name for i in instances]
+    assert names == ["a", "b"] and (0, 1) in order
+
+
+@needs_pr2
+def test_a_unit_whose_goal_holds_already_is_refused_by_name(setting, line):
+    from pddl_planner.execution.export import export_policy
+    from pddl_planner.execution.problem import FOND, UNIT_KEY, Refused, compile_problem, solve_policy
+    reading, _, product, _, batch = setting
+    compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "Rejected"): True}, batch=batch,
+                               formalism=FOND)
+    with pytest.raises(Refused, match="holds already"):
+        export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))

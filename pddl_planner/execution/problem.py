@@ -24,7 +24,8 @@ decreases: `below`), exact for every comparison with those values. Refused: a nu
 (its values never close), one compared with another fluent, two changes to one number in one outcome (they would not add
 up), more than `DOMAIN_LIMIT` values. A number nothing compares or sets (a measured FillWeight) is not planned with. A
 goal that holds an `Or` (the unit good, or rejected) is a fresh `goal_reached` fact with one action per disjunct
-(`reach_goal_<k>_<i>`, no capability: an exporter skips them), since PR2's translator does not take disjunctive goals.
+(`reach_goal_<k>_<i>`, no capability: an exporter skips them) that every action changing what a disjunct reads clears, since PR2's translator
+does not take disjunctive goals.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
@@ -709,10 +710,17 @@ class _Compiler:
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit)
 
     def _goal_by_actions(self, condition):
-        """A disjunctive goal as a fact one action per disjunct makes true."""
+        """A disjunctive goal as a fact one action per disjunct makes true, and every action that changes a fluent a
+        disjunct reads makes false again: it holds at the end only where a disjunct held after the last such step. (Only
+        those: a step that writes the fact is ordered against every other that does when a plan is deordered.)"""
         up, k = self.up, sum(1 for f in self.problem.fluents if f.name.startswith("goal_reached_"))
         reached = up.Fluent(f"goal_reached_{k}", up.BoolType())
         self.problem.add_fluent(reached, default_initial_value=False)
+        read = {f.fluent() for f in self.problem.environment.free_vars_extractor.get(condition)}
+        for action in self.problem.actions:
+            effects = [*action.effects, *(e for g in getattr(action, "oneof_effects", []) for o in g.outcomes for e in o)]
+            if not action.name.startswith(GOAL_ACTION) and any(e.fluent.fluent() in read for e in effects):
+                action.add_effect(reached(), False)
         for i, disjunct in enumerate(condition.args if condition.is_or() else (condition,)):
             action = up.InstantaneousAction(f"{GOAL_ACTION}{k}_{i}")
             action.add_precondition(disjunct)
