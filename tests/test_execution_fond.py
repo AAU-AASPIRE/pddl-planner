@@ -1,0 +1,129 @@
+"""The FOND formalism of the problem (D47, plan 4.14 step 6d): Filling's OneOf as a nondeterministic effect, numbers as
+finite domains, solved by PR2. The slice has no recovery yet, so PR2 finds no strong cyclic policy; with a Rejecting
+(here a capability built for the test, until aas-model's slice has one) it does. Also the determinised formalism with two
+OneOfs: each its own first outcome."""
+from __future__ import annotations
+
+import dataclasses
+import os
+
+import pytest
+
+from conftest import by_id_short, merged
+
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+
+
+def _pr2_built() -> bool:
+    try:
+        import unified_planning.engines.up_pr2.engine as engine
+    except ImportError:
+        return False
+    root = os.environ.get("PR2_ROOT") or os.path.join(os.path.dirname(engine.__file__), "pr2")
+    return os.path.isfile(os.path.join(root, "builds", "release64", "bin", "downward"))
+
+
+needs_pr2 = pytest.mark.skipif(not _pr2_built(), reason="PR2 is not built")
+
+
+@pytest.fixture(scope="module")
+def setting(line):
+    from modplan.execution import read
+    from pddl_planner.execution.problem import UNIT_KEY
+    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    return read(merged(line)), line, by_id_short(line, "Vial2mLAAS"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch
+
+
+def compile_(setting, formalism, extra=(), replace=None):
+    from pddl_planner.execution.problem import compile_problem, planned_with
+    reading, line, product, initial, batch = setting
+    capabilities = [replace(c) if replace else c for c in reading.capabilities if planned_with(c)] + list(extra)
+    return compile_problem(reading, line, product, initial, capabilities=capabilities, batch=batch, formalism=formalism)
+
+
+def filling(setting):
+    return next(c for c in setting[0].capabilities if c.path.endswith("OfferedCapabilities/Filling"))
+
+
+def rejecting(setting):
+    """The filling module discards an out-of-tolerance fill: the vial is empty and undecided again."""
+    from modplan.execution import model as m
+    fill = filling(setting)
+    unit = m.SubjectRef(1)
+    path = fill.path.rsplit("/", 1)[0] + "/Rejecting"
+    return dataclasses.replace(
+        fill, path=path, meaning=LAB + "Rejecting", subjects=fill.subjects[:2], invariant=(), post=(), start=(),
+        during=(), duration=None,
+        pre=(m.Condition(path + "/Pre", m.Fluent(path + "/Pre/F", LAB + "FillResult", unit), "eq",
+                         m.Literal("iri", LAB + "OutOfTolerance")),),
+        end=(m.Effect(path + "/End0", m.Fluent(path + "/End0/F", LAB + "FillResult", unit), "clear"),
+             m.Effect(path + "/End1", m.Fluent(path + "/End1/F", LAB + "ContentVolume", unit), "assign",
+                      m.Literal("number", 0.0))))
+
+
+def test_filling_is_nondeterministic_and_its_volume_a_finite_domain(setting):
+    from pddl_planner.execution.problem import FOND
+    compiled = compile_(setting, FOND)
+    assert compiled.formalism == FOND
+    kind = compiled.problem.kind
+    assert kind.has_non_deterministic_effects() and not kind.has_real_fluents() and not kind.has_increase_effects()
+    action = next(a for a in compiled.problem.actions if a.name.endswith("_Filling"))
+    assert [g.labels for g in action.oneof_effects] == [("InTolerance", "OutOfTolerance")]
+    info = compiled.actions[action.name]
+    assert info.outcome is None and [o.id for o in info.oneofs[0].outcomes] == ["InTolerance", "OutOfTolerance"]
+    names = {o.name for o in compiled.problem.all_objects}
+    assert {"n_0", "n_2"} <= names                    # ContentVolume: 0 before, the required 2 after
+    assert not any(l.construct == "oneOf" for l in compiled.losses)
+
+
+def test_a_number_compared_with_another_fluent_is_refused(setting):
+    from modplan.execution import model as m
+    from pddl_planner.execution.problem import FOND, Refused
+    fill = filling(setting)
+    unit = m.SubjectRef(1)
+
+    def compare_with_fluent(c):
+        if c is not fill:
+            return c
+        bad = m.Condition(c.path + "/X", m.Fluent(c.path + "/X/F", LAB + "ContentVolume", unit), "lt",
+                          m.Fluent(c.path + "/X/G", LAB + "FillWeight", unit))
+        return dataclasses.replace(c, pre=(*c.pre, bad))
+    with pytest.raises(Refused, match="not constant"):
+        compile_(setting, FOND, replace=compare_with_fluent)
+
+
+@needs_pr2
+def test_without_a_recovery_there_is_no_strong_cyclic_policy(setting):
+    from pddl_planner.execution.problem import FOND, solve_policy
+    with pytest.raises(ValueError, match="UNSOLVABLE"):
+        solve_policy(compile_(setting, FOND))
+
+
+@needs_pr2
+def test_with_a_rejecting_the_policy_is_strong_cyclic(setting):
+    from pddl_planner.execution.problem import FOND, solve_policy
+    policy = solve_policy(compile_(setting, FOND, extra=[rejecting(setting)]))
+    assert policy.is_strong_cyclic
+    used = {r.action_instance.action.name.rsplit("_", 1)[-1] for r in policy.policy}
+    assert {"Filling", "Rejecting", "Unloading"} <= used
+
+
+def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
+    """Two OneOfs: the effects of both first outcomes, once each (the first's used to be applied twice)."""
+    from modplan.execution import model as m
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    fill = filling(setting)
+    unit = m.SubjectRef(1)
+    first = next(t for t in fill.end if isinstance(t, m.OneOf))
+    second = m.OneOf(None, (
+        m.Outcome("Sealed", LAB + "Sealed", (m.Effect("S/E", m.Fluent("S/E/F", LAB + "Weighed", unit), "assign",
+                                                      m.Literal("boolean", False)),)),
+        m.Outcome("Open", LAB + "Open", ())), "S")
+    end = tuple(t for t in fill.end if not isinstance(t, m.OneOf)) + (first, second)
+    compiled = compile_(setting, PDDL21_NUMERIC, replace=lambda c: dataclasses.replace(c, end=end) if c is fill else c)
+    action = next(a for a in compiled.problem.actions if a.name.endswith("_Filling"))
+    effects = [str(e) for e in action.effects]
+    assert sum("intolerance" in e.lower() and e.endswith(":= true") for e in effects) == 1
+    assert any("weighed" in e.lower() and "false" in e.lower() for e in effects)
+    assert {l.path.rsplit("#", 1)[-1] for l in compiled.losses if l.construct == "oneOf"} == {"OutOfTolerance", "Open"}
