@@ -1,7 +1,7 @@
 """The FOND formalism of the problem (D47, plan 4.14 step 6d): Filling's OneOf as a nondeterministic effect, numbers as
-finite domains, solved by PR2. The slice has no recovery yet, so PR2 finds no strong cyclic policy; with a Rejecting
-(here a capability built for the test, until aas-model's slice has one) it does. Also the determinised formalism with two
-OneOfs: each its own first outcome."""
+finite domains, the goal (the unit good, or rejected) as goal actions, solved by PR2. An underfilled unit is topped up
+once, one out of tolerance rejected at the unloading station: a strong policy; without them, none. Also the determinised
+formalism with two OneOfs: each its own first outcome."""
 from __future__ import annotations
 
 import dataclasses
@@ -69,9 +69,9 @@ def test_filling_is_nondeterministic_and_its_volume_a_finite_domain(setting):
     kind = compiled.problem.kind
     assert kind.has_non_deterministic_effects() and not kind.has_real_fluents() and not kind.has_increase_effects()
     action = next(a for a in compiled.problem.actions if a.name.endswith("_Filling"))
-    assert [g.labels for g in action.oneof_effects] == [("InTolerance", "OutOfTolerance")]
+    assert [g.labels for g in action.oneof_effects] == [("InTolerance", "OutOfTolerance", "Underfilled")]
     info = compiled.actions[action.name]
-    assert info.outcome is None and [o.id for o in info.oneofs[0].outcomes] == ["InTolerance", "OutOfTolerance"]
+    assert info.outcome is None and [o.id for o in info.oneofs[0].outcomes] == ["InTolerance", "OutOfTolerance", "Underfilled"]
     names = {o.name for o in compiled.problem.all_objects}
     assert {"n_0", "n_2"} <= names                    # ContentVolume: 0 before, the required 2 after
     assert not any(l.construct == "oneOf" for l in compiled.losses)
@@ -135,20 +135,34 @@ def test_a_number_that_increases_and_decreases_is_refused(setting):
                      with_volume_effects(setting, ("decrease", 2.0))(filling(setting)).end[-1])))])
 
 
+def test_the_good_or_rejected_goal_becomes_goal_actions(setting):
+    from pddl_planner.execution.problem import FOND, GOAL_ACTION
+    compiled = compile_(setting, FOND)
+    reach = [a for a in compiled.problem.actions if a.name.startswith(GOAL_ACTION)]
+    assert len(reach) == 2 and not any(a.name in compiled.actions for a in reach)
+    assert not any(g.is_or() for g in compiled.problem.goals)
+
+
 @needs_pr2
-def test_without_a_recovery_there_is_no_strong_cyclic_policy(setting):
+def test_without_topping_up_and_rejecting_there_is_no_strong_policy(setting):
     from pddl_planner.execution.problem import FOND, solve_policy
+    recovery = ("ToppingUp", "Scrap")
+    reading, line, product, initial, batch = setting
+    from pddl_planner.execution.problem import compile_problem, planned_with
+    capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith(recovery)]
     with pytest.raises(ValueError, match="UNSOLVABLE"):
-        solve_policy(compile_(setting, FOND))
+        solve_policy(compile_problem(reading, line, product, initial, capabilities=capabilities, batch=batch,
+                                     formalism=FOND))
 
 
 @needs_pr2
-def test_with_a_rejecting_the_policy_is_strong_cyclic(setting):
-    from pddl_planner.execution.problem import FOND, solve_policy
-    policy = solve_policy(compile_(setting, FOND, extra=[rejecting(setting)]))
+def test_underfilled_is_topped_up_once_and_out_of_tolerance_rejected(setting):
+    from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
+    policy = solve_policy(compile_(setting, FOND))
     assert policy.is_strong_cyclic
-    used = {r.action_instance.action.name.rsplit("_", 1)[-1] for r in policy.policy}
-    assert {"Filling", "Rejecting", "Unloading"} <= used
+    used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
+            if not r.action_instance.action.name.startswith(GOAL_ACTION)}
+    assert {"Filling", "ToppingUp", "Scrap", "Unloading"} <= used
 
 
 def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
@@ -168,4 +182,5 @@ def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
     effects = [str(e) for e in action.effects]
     assert sum("intolerance" in e.lower() and e.endswith(":= true") for e in effects) == 1
     assert any("weighed" in e.lower() and "false" in e.lower() for e in effects)
-    assert {l.path.rsplit("#", 1)[-1] for l in compiled.losses if l.construct == "oneOf"} == {"OutOfTolerance", "Open"}
+    assert {l.path.rsplit("#", 1)[-1] for l in compiled.losses if l.construct == "oneOf" and "Filling" in l.path} == \
+        {"Underfilled", "OutOfTolerance", "Open"}

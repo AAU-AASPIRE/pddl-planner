@@ -49,21 +49,21 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     fill = next(a for a in actions if a.get("name").startswith(n))
     names = [nm.get("name") for nm in unit.iter() if nm.get("name")]
     assert len(names) == len(set(names)) and fill.find("Predicate").get("name") == f"{n} Pre"   # BT.CPP keys nodes by name
-    assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch2"]
+    assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch3"]
     node = fill.find("ReactiveSequence/Skill")
     assert node.get("call") == PINNED and json.loads(node.get("parameters")) == {"NestPosition": 70.0}
     subjects = json.loads(node.get("subjects"))
     assert subjects[1] == {"key": "unit"} and subjects[4] == {"id": shuttle}
     assert subjects[2]["id"] == LAB + "FillVolume" and subjects[2]["element"][-2]["value"] == "FillVolume"
-    switch = fill.find("Switch2")
-    assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
+    switch = fill.find("Switch3")
+    assert (switch.get("case_1"), switch.get("case_2"), switch.get("case_3")) == ("InTolerance", "OutOfTolerance", "Underfilled")
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
     move = next(a for a in actions if a.get("name").endswith("_MoveToPosition"))
     assert [c.tag for c in move] == ["Predicate", "ReactiveSequence", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
     assert move.find("ReactiveSequence/Skill") is not None                   # the shuttle is occupied while it moves (D45)
     # The weight the call answers is written after it, from what the Skill put on the blackboard.
     assert node.get("results") == f"a{n}_" and t.unwritten == []
-    update = fill.find("Switch2/Sequence/Update")
+    update = fill.find("Switch3/Sequence/Update")
     assert "$out_weight" in update.get("update") and f"out_weight={{a{n}_Weight}}" in update.get("bindings")
     assert f"invocation={{a{n}_invocation}}" in update.get("bindings")
 

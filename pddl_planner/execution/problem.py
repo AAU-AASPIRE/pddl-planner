@@ -22,7 +22,9 @@ the values the problem compares it with, assigns and starts from, closed under i
 `DECIMALS`. A fluent that only increases is capped by an absorbing `above` value past the largest of them (only
 decreases: `below`), exact for every comparison with those values. Refused: a number that both increases and decreases
 (its values never close), one compared with another fluent, two changes to one number in one outcome (they would not add
-up), more than `DOMAIN_LIMIT` values. A number nothing compares or sets (a measured FillWeight) is not planned with.
+up), more than `DOMAIN_LIMIT` values. A number nothing compares or sets (a measured FillWeight) is not planned with. A
+goal that holds an `Or` (the unit good, or rejected) is a fresh `goal_reached` fact with one action per disjunct
+(`reach_goal_<k>_<i>`, no capability: an exporter skips them), since PR2's translator does not take disjunctive goals.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
@@ -39,6 +41,7 @@ from modplan.execution import element_identity, split_identity
 PDDL21_NUMERIC = "PDDL21-Numeric"
 FOND = "FOND"
 DOMAIN_LIMIT = 256                   # FOND: the most values a number may take
+GOAL_ACTION = "reach_goal_"           # FOND: the actions a disjunctive goal is compiled into (no capability)
 DECIMALS = 9                         # FOND: a number's values rounded to this, so 20 steps of 0.1 reach 2.0
 ABOVE, BELOW = float("inf"), float("-inf")
 UNIT = "unit"                       # the unit's object; the tree binds it from its blackboard
@@ -696,10 +699,26 @@ class _Compiler:
             self._find_domains(capabilities, goal)
         actions = dict(self._action(c) for c in capabilities)
         for term in goal.condition:
-            self.problem.add_goal(self._condition(term, _GoalScope(goal), {0: self.unit}))
+            condition = self._condition(term, _GoalScope(goal), {0: self.unit})
+            if self.fond and _disjunctive(condition):
+                self._goal_by_actions(condition)
+            else:
+                self.problem.add_goal(condition)
         self._released()
         unit = self._initial()
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit)
+
+    def _goal_by_actions(self, condition):
+        """A disjunctive goal as a fact one action per disjunct makes true."""
+        up, k = self.up, sum(1 for f in self.problem.fluents if f.name.startswith("goal_reached_"))
+        reached = up.Fluent(f"goal_reached_{k}", up.BoolType())
+        self.problem.add_fluent(reached, default_initial_value=False)
+        for i, disjunct in enumerate(condition.args if condition.is_or() else (condition,)):
+            action = up.InstantaneousAction(f"{GOAL_ACTION}{k}_{i}")
+            action.add_precondition(disjunct)
+            action.add_effect(reached(), True)
+            self.problem.add_action(action)
+        self.problem.add_goal(reached())
 
     def _released(self):
         """A unit's plan ends with every resource it occupied released (D35: its claim lasts from Occupy to Release),
@@ -762,6 +781,10 @@ class _Compiler:
         return unit
 
 
+def _disjunctive(node) -> bool:
+    return node.is_or() or any(_disjunctive(a) for a in node.args)
+
+
 def _flat(terms):
     from modplan.execution import model as m
     for term in terms:
@@ -781,5 +804,5 @@ class _GoalScope:
         self.aas, self.subjects, self.path, self.call, self.meaning = goal.aas, goal.subjects, goal.path, None, None
 
 
-__all__ = ["ActionInfo", "Compiled", "FOND", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "UNIT", "UNIT_KEY",
+__all__ = ["ActionInfo", "Compiled", "FOND", "GOAL_ACTION", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "UNIT", "UNIT_KEY",
            "compile_problem", "element_at", "planned_with", "requirement", "solve", "solve_policy", "step_of"]
