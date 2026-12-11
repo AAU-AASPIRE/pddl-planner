@@ -1,5 +1,5 @@
 """The plan as the Process AAS's process graph (pddl_planner.execution.export; execution plan 4.14 step 6): the slice's
-plan deordered, its occupying and releasing left to the claim pass, the outcome it assumed as a guard, each leaf bound with
+plan deordered, its occupying and releasing kept as leaves (17.4), the outcome it assumed as a guard, each leaf bound with
 its subjects and the inputs the planner resolved, written into the Process AAS and read back."""
 from __future__ import annotations
 
@@ -24,41 +24,43 @@ def exported(line):
     batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     process = by_id_short(line, "Vial2mLFillingSliceAAS")
-    return export(compiled, solve_plan(compiled), line, reading, process, holder=shuttle), shuttle, line
+    return export(compiled, solve_plan(compiled), line, reading, process), shuttle, line
 
 
-def scopes(graph) -> dict:
-    """Each leaf's name and the resources of the claims around it, outermost first."""
-    found = {}
-    for path, node in graph.nodes.items():
-        if node.leaf:
-            claims = [graph.nodes[a].claim for a in reversed(graph.ancestors(path)) if graph.nodes[a].claim is not None]
-            found[path.rsplit("/", 1)[-1]] = [(c.resource or "").rsplit("/", 1)[-1] for c in claims]
-    return found
+def _order(graph):
+    return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
+                  for e in graph.nodes[graph.root].edges)
 
 
-def test_the_slices_plan_is_three_leaves_in_the_scopes_the_claim_pass_places(exported):
+def test_every_step_is_a_leaf_occupying_and_releasing_included(exported):
     result, _, _ = exported
     assert result.findings == ()
-    assert scopes(result.graph) == {
-        "MoveToPosition": ["planarTableShuttle1AAS"],
-        "Filling": ["planarTableShuttle1AAS", "FillingModuleAAS"],
-        "Unloading": ["planarTableShuttle1AAS", "UnloadingStationAAS"]}
+    leaves = {p.rsplit("/", 1)[-1] for p, n in result.graph.nodes.items() if n.leaf}
+    assert leaves == {"Occupying_planarTableShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling",
+                      "Releasing_FillingModule", "Occupying_UnloadingStation", "Unloading", "Releasing_UnloadingStation",
+                      "Releasing_planarTableShuttle1"}
 
 
-def test_the_order_is_the_plans_and_fillings_outcome_guards_what_follows(exported):
+def test_the_order_is_the_plans_and_the_hand_over_overlaps(exported):
+    """The shuttle is released once the station has taken the vial, not after Unloading: the two resources are held
+    overlapping, as the plan has it. Filling's assumed outcome guards the edge after it."""
     result, _, _ = exported
-    edges = [(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome, e.leaf and e.leaf.rsplit("/", 1)[-1])
-             for n in result.graph.nodes.values() for e in n.edges]
-    assert sorted(edges) == [("ClaimFillingModule", "ClaimUnloadingStation", LAB + "InTolerance", "Filling"),
-                             ("MoveToPosition", "ClaimFillingModule", None, None)]
+    assert _order(result.graph) == [
+        ("Filling", "Releasing_FillingModule", "InTolerance"),
+        ("MoveToPosition", "Filling", None),
+        ("Occupying_FillingModule", "Filling", None),
+        ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
+        ("Occupying_UnloadingStation", "Unloading", None),
+        ("Occupying_planarTableShuttle1", "MoveToPosition", None),
+        ("Releasing_FillingModule", "Occupying_UnloadingStation", None),
+        ("Unloading", "Releasing_UnloadingStation", None)]
 
 
 def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
     result, shuttle, _ = exported
     leaves = {p.rsplit("/", 1)[-1]: n for p, n in result.graph.nodes.items() if n.leaf}
     move, fill = leaves["MoveToPosition"].binding, leaves["Filling"].binding
-    assert move.resource == shuttle               # the plan fixed the shuttle (the unit was admitted on it)
+    assert move.resource == shuttle == leaves["Releasing_planarTableShuttle1"].binding.resource
     (index, place), = move.subjects
     assert index == 1 and place[0][0] == "Submodel" and place[-1][1] == "Fill"         # the module's transfer point
     assert dict(fill.subjects) == {4: (("AssetAdministrationShell", shuttle),)}         # the shuttle holding the vial

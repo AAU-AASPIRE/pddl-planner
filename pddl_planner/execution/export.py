@@ -1,11 +1,10 @@
 """The plan as a process graph (execution plan 4.14 step 6; D41): what the controller and the agents read from the Process
 AAS in place of the Policy's tree. A sequential plan is deordered into the partial order its causal links need (unified
-planning's conversion), the steps that occupy and release a resource are left out (the claim pass places their scopes,
-D45), each other step becomes a leaf bound to the resource the plan chose, with the subjects it chose and the inputs the
-planner resolved (17.5), and an outcome the plan assumed guards the edges after its step. Then the claim pass places the
-scopes and the writer puts the graph into the Process AAS.
+planning's conversion); each step becomes a leaf bound to the resource the plan chose, occupying and releasing included
+(17.4), with the subjects it chose and the inputs the planner resolved (17.5), and an outcome the plan assumed guards the
+edges after its step. The writer puts the graph into the Process AAS.
 
-    exported = export(compiled, plan, envs, reading, process, holder=shuttle)
+    exported = export(compiled, plan, envs, reading, process)
     exported.environment          # the Process AAS with its ProcessStructure and Bindings
     exported.graph, exported.findings
 
@@ -24,15 +23,15 @@ from aas_model.constants import LAB
 from .problem import UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
-OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"
+OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
 STRUCTURE = "ProcessStructure"
 
 
 @dataclass
 class Exported:
-    graph: object                                       # modplan.execution.graph.Graph, its scopes placed
+    graph: object                                       # modplan.execution.graph.Graph
     environment: dict                                   # the Process AAS with the graph written
-    findings: tuple = ()                                # the warnings of the claim pass and the bound checks
+    findings: tuple = ()                                # the warnings of the reader and the bound checks
     steps: dict = field(default_factory=dict)           # leaf path -> the plan's Step
 
 
@@ -67,27 +66,22 @@ def deorder(compiled: Compiled, plan) -> tuple[list[Step], set[tuple[int, int]]]
     return [step_of(compiled, a) for a in actions], before
 
 
-def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dict, holder: Optional[str] = None) -> Exported:
+def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dict) -> Exported:
     """The plan (unified planning's SequentialPlan, ``solve_plan``) as the Process AAS ``process``'s graph. ``envs``: the line's
-    AAS environments; ``reading``: their reading; ``holder``: the AAS holding the unit when it starts (the shuttle it was
-    admitted on), else the unit's initial HeldBy. Refused where the graph breaks an error rule of section 17 (a claim that
-    crosses another, a guard no outcome of the bound capability has)."""
-    from modplan.execution import check_bound, place_claims
+    AAS environments; ``reading``: their reading. Refused where the graph breaks an error rule of section 17.8 (a guard no
+    outcome of the bound capability has)."""
+    from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
     steps, before = deorder(compiled, plan)
     graph, leaves = _graph(steps, before, list(envs), process)
-    if holder is None:
-        holder = compiled.unit.get(f"{LAB}HeldBy")
-    claimed = place_claims(graph, reading, holder=holder)
-    origin = {path: (graph.root if path == graph.root and _has_structure(process, graph.submodel) else None)
-              for path in claimed.graph.nodes}
-    written = write_graph(claimed.graph, process, origin)
-    paths = {claimed.origin.get(p): p for p in claimed.graph.nodes}
-    findings = tuple(sorted({*claimed.findings, *check_bound(claimed.graph, reading)}, key=lambda f: (f.path, f.code)))
+    origin = {path: (path if path == graph.root and _has_structure(process, graph.submodel) else None) for path in graph.nodes}
+    written = write_graph(graph, process, origin)
+    again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
+    findings = tuple(sorted({*again.findings, *check_bound(graph, reading)}, key=lambda f: (f.path, f.code)))
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
         raise Refused(f"the plan's graph breaks the rules of section 17: {', '.join(errors)}")
-    return Exported(claimed.graph, written, findings, {paths[p]: s for p, s in leaves.items() if p in paths})
+    return Exported(graph, written, findings, leaves)
 
 
 def _has_structure(process: dict, submodel: str) -> bool:
@@ -100,10 +94,12 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
     existing = next((s for s in process.get("submodels", []) if s.get("idShort") == STRUCTURE), None)
     submodel = existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURE}"
     root = f"{STRUCTURE}/EntryNode"
-    kept = [i for i, s in enumerate(steps) if s.capability.meaning not in (OCCUPYING, RELEASING)]
+    kept = list(range(len(steps)))
     names, leaves = {}, {}
     for i in kept:
         base = re.sub(r"[^A-Za-z0-9_]", "_", steps[i].capability.path.rsplit("/", 1)[-1])
+        if steps[i].capability.meaning in (OCCUPYING, RELEASING):
+            base += "_" + re.sub(r"[^A-Za-z0-9_]", "_", steps[i].capability.aas.rstrip("/").rsplit("/", 1)[-1].removesuffix("AAS"))
         name, n = base, 2
         while name in names.values():
             name, n = f"{base}_{n}", n + 1
@@ -116,8 +112,7 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
         nodes[path] = Node(path, capability=step.capability.meaning,
                            binding=Binding(resource=step.capability.aas, subjects=_subjects(step, envs),
                                            inputs=_inputs(step, envs)))
-    # The order among the kept steps: what was before through a left-out step stays before.
-    order = {(i, j) for i, j in before if i in names and j in names}
+    order = set(before)
     # A step whose outcome the plan assumed guards the edges after it. A node runs when one edge into it holds (17.2), so
     # a step beside it could lead past the guard: each is ordered as the plan ran it, before or after the guarded step.
     guards = {i: steps[i].outcome.meaning for i in kept if steps[i].outcome is not None}
@@ -137,7 +132,7 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
         guard = guards.get(i)
         edges.append(Edge(f"{root}/{name}", f"{root}/{names[i]}", f"{root}/{names[j]}",
                           outcome=guard, leaf=f"{root}/{names[i]}" if guard else None))
-    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(edges))
+    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
     return Graph(shell["id"], submodel, root, nodes), leaves
 
 
