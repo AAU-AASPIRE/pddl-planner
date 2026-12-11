@@ -93,6 +93,48 @@ def test_a_number_compared_with_another_fluent_is_refused(setting):
         compile_(setting, FOND, replace=compare_with_fluent)
 
 
+def with_volume_effects(setting, *effects):
+    """Filling's ContentVolume increase replaced by `effects`, (op, amount) each."""
+    from modplan.execution import model as m
+    fill = filling(setting)
+    unit = m.SubjectRef(1)
+    made = tuple(m.Effect(f"{fill.path}/V{i}", m.Fluent(f"{fill.path}/V{i}/F", LAB + "ContentVolume", unit), op,
+                          m.Literal("number", amount)) for i, (op, amount) in enumerate(effects))
+    end = tuple(t for t in fill.end if not (isinstance(t, m.Effect) and t.property == LAB + "ContentVolume")) + made
+    return lambda c: dataclasses.replace(c, end=end) if c is fill else c
+
+
+def test_a_measured_number_in_the_snapshot_is_not_planned_with(setting):
+    """After an out-of-tolerance fill the store holds the measured FillWeight; nothing compares or sets it."""
+    from pddl_planner.execution.problem import FOND, UNIT_KEY, compile_problem, planned_with
+    reading, line, product, initial, batch = setting
+    compiled = compile_problem(reading, line, product, {**initial, (UNIT_KEY, LAB + "FillWeight"): 1.9},
+                               batch=batch, formalism=FOND)
+    assert not any("FillWeight" in str(v) for v in compiled.problem.initial_values if compiled.problem.initial_values[v].bool_constant_value())
+
+
+def test_two_changes_to_one_number_in_one_outcome_are_refused(setting):
+    from pddl_planner.execution.problem import FOND, Refused
+    with pytest.raises(Refused, match="second change"):
+        compile_(setting, FOND, replace=with_volume_effects(setting, ("increase", 0.5), ("increase", 1.5)))
+
+
+def test_small_steps_reach_the_constant_they_add_up_to(setting):
+    """Twenty steps of 0.1 reach the required 2.0, not 2.0000000000000004 (in `above`)."""
+    from pddl_planner.execution.problem import FOND
+    compiled = compile_(setting, FOND, replace=with_volume_effects(setting, ("increase", 0.1)))
+    names = {o.name for o in compiled.problem.all_objects}
+    assert {"n_1_9", "n_2", "above"} <= names and len([n for n in names if n.startswith("n_")]) == 21
+
+
+def test_a_number_that_increases_and_decreases_is_refused(setting):
+    from pddl_planner.execution.problem import FOND, Refused
+    with pytest.raises(Refused, match="increases and decreases"):
+        compile_(setting, FOND, replace=with_volume_effects(setting, ("increase", 2.0)),
+                 extra=[dataclasses.replace(rejecting(setting), end=(rejecting(setting).end[0], dataclasses.replace(
+                     with_volume_effects(setting, ("decrease", 2.0))(filling(setting)).end[-1])))])
+
+
 @needs_pr2
 def test_without_a_recovery_there_is_no_strong_cyclic_policy(setting):
     from pddl_planner.execution.problem import FOND, solve_policy

@@ -18,10 +18,11 @@ The first formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every ca
 
 The second is FOND (`formalism=FOND`, D47, plan 4.14 step 6d), for PR2, which is propositional: each `OneOf` is a
 nondeterministic effect, its outcomes labelled by their ids; a number is a finite domain, `fluent(subject, value)` over
-the values the problem compares it with, assigns and starts from, closed under its increases and decreases. A fluent that
-only increases is capped by an absorbing `above` value past the largest of them (only decreases: `below`), exact for
-every comparison with those values; one that does both must close within `DOMAIN_LIMIT` values, and a number compared
-with another fluent is refused.
+the values the problem compares it with, assigns and starts from, closed under its increases (or decreases), rounded to
+`DECIMALS`. A fluent that only increases is capped by an absorbing `above` value past the largest of them (only
+decreases: `below`), exact for every comparison with those values. Refused: a number that both increases and decreases
+(its values never close), one compared with another fluent, two changes to one number in one outcome (they would not add
+up), more than `DOMAIN_LIMIT` values. A number nothing compares or sets (a measured FillWeight) is not planned with.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
@@ -37,7 +38,8 @@ from modplan.execution import element_identity, split_identity
 
 PDDL21_NUMERIC = "PDDL21-Numeric"
 FOND = "FOND"
-DOMAIN_LIMIT = 64                    # FOND: the most values a number may take
+DOMAIN_LIMIT = 256                   # FOND: the most values a number may take
+DECIMALS = 9                         # FOND: a number's values rounded to this, so 20 steps of 0.1 reach 2.0
 ABOVE, BELOW = float("inf"), float("-inf")
 UNIT = "unit"                       # the unit's object; the tree binds it from its blackboard
 UNIT_KEY = "{unit}"
@@ -200,6 +202,12 @@ def step_of(compiled: Compiled, action_instance) -> Step:
 
 # ── The compiler ─────────────────────────────────────────────────────────────
 
+def _q(value) -> float:
+    """A number as FOND plans with it: rounded, so sums land on the constants they should."""
+    v = float(value)
+    return v if v in (ABOVE, BELOW) else round(v, DECIMALS) + 0.0
+
+
 def _name(text: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_]", "_", text).strip("_")
     return name if name and name[0].isalpha() else f"x_{name}"
@@ -231,6 +239,7 @@ class _Compiler:
         self.formalism = formalism
         self.domains: dict[str, list[float]] = {}       # FOND: a number's values, ABOVE/BELOW included where capped
         self.steps: dict[str, dict[tuple[float, float], float]] = {}   # FOND: (value, delta) -> the value after
+        self._touched: set = set()                      # FOND: the numbers an outcome (or the action) changed so far
         self.reading, self.envs, self.product, self.initial = reading, envs, product, initial
         self.problem = up.Problem("line")
         self.types: dict[str, object] = {}
@@ -496,10 +505,10 @@ class _Compiler:
         """A comparison of a number with a constant: one of the values that satisfy it."""
         up = self.up
         if isinstance(value, tuple):
-            low, high = float(value[0]), float(value[1])
+            low, high = _q(value[0]), _q(value[1])
             test = (lambda v: low <= v <= high) if term.op == "in" else (lambda v: not low <= v <= high) if term.op == "notin" else None
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
-            c = float(value)
+            c = _q(value)
             test = {"eq": lambda v: v == c, "neq": lambda v: v != c, "lt": lambda v: v < c, "leq": lambda v: v <= c,
                     "gt": lambda v: v > c, "geq": lambda v: v >= c}.get(term.op)
         else:
@@ -512,7 +521,11 @@ class _Compiler:
     def _numeric_effect(self, term, fluent, subject, value, put):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             raise Refused(f"{term.path}: {term.op} by something not constant")
-        domain, value = self._domain(term), float(value)
+        key = (term.property, term.subject.index)
+        if key in self._touched:
+            raise Refused(f"{term.path}: a second change to {_local(term.property)} in one outcome (they would not add up)")
+        self._touched.add(key)
+        domain, value = self._domain(term), _q(value)
         if term.op == "assign":
             for v in domain:
                 if v != value:
@@ -542,8 +555,8 @@ class _Compiler:
             except Exception:                               # a run-time subject or output: refused where it is used
                 return None
             if isinstance(v, tuple):
-                return tuple(float(x) for x in v)
-            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+                return tuple(_q(x) for x in v)
+            return _q(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
         def walk(term, capability):
             if isinstance(term, (m.And, m.Or)):
@@ -578,17 +591,19 @@ class _Compiler:
         for prop, v in starts:
             if prop in constants or prop in deltas:
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    constants[prop].add(float(v)) if prop in constants else constants.setdefault(prop, {float(v)})
+                    constants.setdefault(prop, set()).add(_q(v))
         for prop in set(constants) | set(deltas):
             values = constants.setdefault(prop, set()) | {0.0}
-            steps = sorted(deltas.get(prop, ()))
-            up_only, down_only = steps and steps[0] > 0, steps and steps[-1] < 0
+            steps = sorted(d for d in deltas.get(prop, ()) if d != 0)
+            if steps and steps[0] < 0 < steps[-1]:
+                raise Refused(f"{_local(prop)}: it increases and decreases, so its values never close")
+            up_only, down_only = bool(steps) and steps[0] > 0, bool(steps) and steps[-1] < 0
             high, low = max(values), min(values)
             domain, todo, step = set(values), list(values), {}
             while todo:
                 v = todo.pop()
                 for d in steps:
-                    after = v + d
+                    after = v if v in (ABOVE, BELOW) else _q(v + d)
                     if up_only and (v == ABOVE or after > high):
                         after = ABOVE
                     elif down_only and (v == BELOW or after < low):
@@ -598,7 +613,7 @@ class _Compiler:
                         domain.add(after)
                         todo.append(after)
                         if len(domain) > DOMAIN_LIMIT:
-                            raise Refused(f"{_local(prop)}: more than {DOMAIN_LIMIT} values (it increases and decreases)")
+                            raise Refused(f"{_local(prop)}: more than {DOMAIN_LIMIT} values")
             self.domains[prop] = sorted(domain)
             self.steps[prop] = step
 
@@ -645,23 +660,32 @@ class _Compiler:
             self._loss(capability, capability.path, "duration", "relaxed", "one instant; the call takes its time")
         for term in capability.during:
             self._loss(capability, term.path, "during", "relaxed", "the module's own timing")
-        for term in [*capability.start, *capability.end]:
-            if isinstance(term, m.OneOf) and self.fond:
-                outcomes = []
+        plain = [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)]
+        groups = [t for t in [*capability.start, *capability.end] if isinstance(t, m.OneOf)]
+        self._touched = set()                           # the numbers changed outside the OneOfs
+        for term in plain:
+            self._effect(term, capability, subjects, action, olds)
+        common, changed_in_groups = set(self._touched), set()
+        for term in groups:
+            if self.fond:
+                outcomes, in_group = [], set()
                 for o in term.outcomes:
                     out: list = []
+                    self._touched = set(common)
                     for effect in o.effects:
                         self._effect(effect, capability, subjects, action, olds, out)
+                    in_group |= self._touched - common
                     outcomes.append(out)
+                if in_group & changed_in_groups:        # the outcomes of several OneOfs combine
+                    raise Refused(f"{capability.path}: two OneOfs change {', '.join(sorted(_local(p) for p, _ in in_group & changed_in_groups))}")
+                changed_in_groups |= in_group
                 action.add_oneof_effect(outcomes, labels=tuple(o.id for o in term.outcomes))
-            elif isinstance(term, m.OneOf):
+            else:
                 for other in term.outcomes[1:]:
                     self._loss(capability, f"{capability.path}#{other.id}", "oneOf", "determinised",
                                f"{other.id}: the tree switches on the outcome and replans")
                 for effect in term.outcomes[0].effects:             # each OneOf its own first outcome
                     self._effect(effect, capability, subjects, action, olds)
-            else:
-                self._effect(term, capability, subjects, action, olds)
         for term in capability.post:
             self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
         self.problem.add_action(action)
@@ -697,6 +721,8 @@ class _Compiler:
         values.update(self.initial)
         for prop, (fluent, kind) in self.fluents.items():
             if kind == "number" and self.fond:              # a number starts at 0 unless given
+                if prop not in self.domains:                # nothing compares or sets it: not planned with
+                    continue
                 given = {s for (s, p), v in values.items() if p == prop and v is not None}
                 for iri, obj in list(self.objects.items()):
                     if iri not in given and iri != NOTHING and not iri.startswith("number:"):
@@ -717,7 +743,9 @@ class _Compiler:
                 target = self.nothing if value is None else (self.objects.get(value) or self._individual(value))
                 set_(fluent(obj, target), True)
             elif kind == "number" and self.fond and value is not None:
-                v = float(value)
+                if prop not in self.domains:
+                    continue
+                v = _q(value)
                 domain = self.domains.get(prop, [])
                 if v not in domain:
                     v = ABOVE if ABOVE in domain and v > max(d for d in domain if d != ABOVE) else \
