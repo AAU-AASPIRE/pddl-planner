@@ -8,9 +8,16 @@ edges after its step. The writer puts the graph into the Process AAS.
     exported.environment          # the Process AAS with its ProcessStructure and Bindings
     exported.graph, exported.findings
 
-Not yet: FOND policies (their outcomes as guarded edges, loops as Repeat/Until), leaves grouped under the Bill of
-Process step they refine, and open bindings (the scheduler's, step 8). ``tree.py`` stays for comparison until the
-controller runs the graph (step 7).
+A FOND policy (``export_policy``, step 6d) is followed from the initial state as PR2's own validator runs it (the first
+rule whose condition holds and no forbidden state-action pair excludes), every outcome of a step branching into its own
+successor state: each outcome a guarded edge, a state reached on two paths a join (a node runs when one edge into it
+holds, 17.2). Between branching steps the chain of steps is deordered as a sequential plan is, from the state it starts
+in; the steps of a chain come before its branching step, so that only the guarded edges lead past it. The goal actions
+of a disjunctive goal (``GOAL_ACTION``) are passed through.
+
+Not yet: loops as Repeat/Until (a policy that returns to a state is refused), leaves grouped under the Bill of Process
+step they refine, and open bindings (the scheduler's, step 8). ``tree.py`` stays for comparison until the controller
+runs the graph (step 7).
 """
 from __future__ import annotations
 
@@ -20,7 +27,7 @@ from typing import Optional, Sequence
 
 from aas_model.constants import LAB
 
-from .problem import UNIT_KEY, Compiled, Refused, Step, step_of
+from .problem import GOAL_ACTION, UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
 OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
@@ -74,6 +81,13 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     from modplan.execution.write import write_graph
     steps, before = deorder(compiled, plan)
     graph, leaves = _graph(steps, before, list(envs), process)
+    return _publish(graph, leaves, process, reading)
+
+
+def _publish(graph, leaves: dict, process: dict, reading) -> Exported:
+    """Write the graph into the Process AAS, read it back and check it with the bound capabilities."""
+    from modplan.execution import check_bound, read_graph
+    from modplan.execution.write import write_graph
     origin = {path: (path if path == graph.root and _has_structure(process, graph.submodel) else None) for path in graph.nodes}
     written = write_graph(graph, process, origin)
     again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
@@ -89,29 +103,11 @@ def _has_structure(process: dict, submodel: str) -> bool:
 
 
 def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
-    from modplan.execution.graph import Binding, Edge, Graph, Node
-    shell = process["assetAdministrationShells"][0]
-    existing = next((s for s in process.get("submodels", []) if s.get("idShort") == STRUCTURE), None)
-    submodel = existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURE}"
-    root = f"{STRUCTURE}/EntryNode"
+    from modplan.execution.graph import Graph, Node
+    shell, submodel, root = _structure(process)
     kept = list(range(len(steps)))
-    names, leaves = {}, {}
-    for i in kept:
-        base = re.sub(r"[^A-Za-z0-9_]", "_", steps[i].capability.path.rsplit("/", 1)[-1])
-        if steps[i].capability.meaning in (OCCUPYING, RELEASING):
-            base += "_" + re.sub(r"[^A-Za-z0-9_]", "_", steps[i].capability.aas.rstrip("/").rsplit("/", 1)[-1].removesuffix("AAS"))
-        name, n = base, 2
-        while name in names.values():
-            name, n = f"{base}_{n}", n + 1
-        names[i] = name
-    nodes = {}
-    for i in kept:
-        path = f"{root}/{names[i]}"
-        step = steps[i]
-        leaves[path] = step
-        nodes[path] = Node(path, capability=step.capability.meaning,
-                           binding=Binding(resource=step.capability.aas, subjects=_subjects(step, envs),
-                                           inputs=_inputs(step, envs)))
+    names = _names(steps)
+    nodes, leaves = _leaves(steps, names, root, envs)
     order = set(before)
     # A step whose outcome the plan assumed guards the edges after it. A node runs when one edge into it holds (17.2), so
     # a step beside it could lead past the guard: each is ordered as the plan ran it, before or after the guarded step.
@@ -122,18 +118,224 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
                 order.add((p, g) if p < g else (g, p))
         order = _closed(order)
     direct = sorted((i, j) for i, j in order if not any((i, k) in order and (k, j) in order for k in names))
-    taken = set(names.values())
-    edges = []
-    for i, j in direct:
+    edges = _edges([(i, j, guards.get(i)) for i, j in direct], names, root)
+    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
+    return Graph(shell, submodel, root, nodes), leaves
+
+
+def _structure(process: dict) -> tuple[str, str, str]:
+    shell = process["assetAdministrationShells"][0]
+    existing = next((s for s in process.get("submodels", []) if s.get("idShort") == STRUCTURE), None)
+    return shell["id"], existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURE}", f"{STRUCTURE}/EntryNode"
+
+
+def _names(steps: list[Step]) -> dict[int, str]:
+    """Each step's leaf name: its capability's idShort, Occupying and Releasing with their resource's, numbered apart."""
+    names: dict[int, str] = {}
+    for i, step in enumerate(steps):
+        base = re.sub(r"[^A-Za-z0-9_]", "_", step.capability.path.rsplit("/", 1)[-1])
+        if step.capability.meaning in (OCCUPYING, RELEASING):
+            base += "_" + re.sub(r"[^A-Za-z0-9_]", "_", step.capability.aas.rstrip("/").rsplit("/", 1)[-1].removesuffix("AAS"))
+        name, n = base, 2
+        while name in names.values():
+            name, n = f"{base}_{n}", n + 1
+        names[i] = name
+    return names
+
+
+def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict]) -> tuple[dict, dict]:
+    from modplan.execution.graph import Binding, Node
+    nodes, leaves = {}, {}
+    for i, step in enumerate(steps):
+        path = f"{root}/{names[i]}"
+        leaves[path] = step
+        nodes[path] = Node(path, capability=step.capability.meaning,
+                           binding=Binding(resource=step.capability.aas, subjects=_subjects(step, envs),
+                                           inputs=_inputs(step, envs)))
+    return nodes, leaves
+
+
+def _edges(pairs, names: dict, root: str) -> list:
+    """Precedes edges for (i, j, outcome or None), named apart from each other and the leaves."""
+    from modplan.execution.graph import Edge
+    taken, edges = set(names.values()), []
+    for i, j, guard in pairs:
         name, n = f"{names[i]}_{names[j]}", 2
         while name in taken:
             name, n = f"{names[i]}_{names[j]}_{n}", n + 1
         taken.add(name)
-        guard = guards.get(i)
         edges.append(Edge(f"{root}/{name}", f"{root}/{names[i]}", f"{root}/{names[j]}",
                           outcome=guard, leaf=f"{root}/{names[i]}" if guard else None))
-    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
-    return Graph(shell["id"], submodel, root, nodes), leaves
+    return edges
+
+
+# ── A FOND policy ────────────────────────────────────────────────────────────
+
+def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, process: dict) -> Exported:
+    """A strong (cyclic) FOND policy (``problem.solve_policy``) as the Process AAS ``process``'s graph. Refused where
+    the policy loops (Repeat/Until is not yet written), leaves a reachable state without a rule, or the graph breaks an
+    error rule of section 17.8."""
+    from modplan.execution.graph import Graph, Node
+    chains, after = _chains(compiled, policy)
+    steps, order, pairs = [], set(), []
+    first, last = {}, {}                                # chain -> its steps without a predecessor in it; its last step
+    for c, (state, instances) in enumerate(chains):
+        base = len(steps)
+        steps.extend(step_of(compiled, a) for a in instances)
+        inside = {(base + i, base + j) for i, j in _chain_order(compiled, state, instances)}
+        end = base + len(instances) - 1
+        # A chain that others follow: its steps before its last, which alone leads on (a branching step guards the edges
+        # after it, so nothing may lead past it). The last chain of a branch keeps its own order.
+        if after[c]:
+            inside = _closed(inside | {(i, end) for i in range(base, end)})
+        order |= inside
+        first[c] = [i for i in range(base, end + 1) if not any((k, i) in inside for k in range(base, end + 1))]
+        last[c] = end
+    names = _names(steps)
+    shell, submodel, root = _structure(process)
+    nodes, leaves = _leaves(steps, names, root, list(envs))
+    for i, j in sorted(order):
+        if not any((i, k) in order and (k, j) in order for k in names):
+            pairs.append((i, j, None))
+    for c, successors in after.items():
+        outcomes = {o.id: o.meaning for t in compiled.actions[steps[last[c]].action].oneofs for o in t.outcomes}
+        for label, d in successors:
+            for j in first[d]:
+                pairs.append((last[c], j, outcomes.get(label) if label is not None else None))
+    edges = _edges(sorted(pairs, key=lambda p: (p[0], p[1], p[2] or "")), names, root)
+    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))
+    return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading)
+
+
+def _chains(compiled: Compiled, policy) -> tuple[list, dict]:
+    """The policy followed from the initial state, as chains of action instances between branching steps and joins:
+    [(the state it starts in, [instances])], and per chain the chains after it ([(outcome label or None, chain)])."""
+    problem = compiled.problem
+    em = problem.environment.expression_manager
+    goal = em.And(*problem.goals)
+    initial = frozenset(f for f, v in problem.initial_values.items() if v.is_true())
+
+    def rule(state):
+        for r in policy.policy:
+            a = r.action_instance
+            if _matches(r.condition, state) and not any(
+                    _matches(f.condition, state) and f.action_instance.action == a.action
+                    and f.action_instance.actual_parameters == a.actual_parameters for f in policy.fsaps):
+                return a
+        return None
+
+    def settle(state):
+        """Past the goal actions: the state the next step of the unit starts in (None once the goal holds)."""
+        while not _value(goal, state):
+            a = rule(state)
+            if a is None:
+                raise Refused("the policy has no rule for a state it reaches")
+            if not a.action.name.startswith(GOAL_ACTION):
+                return state, a
+            ((_, state),) = _successors(problem, a, state)
+        return state, None
+
+    # the state graph: state -> (instance, [(label, next state)]); a state on the current path again is a loop
+    graph, path = {}, []
+
+    def walk(state):
+        state, a = settle(state)
+        if state in path:                               # before the join test: a state on the path is expanded too
+            raise Refused("the policy loops: Repeat/Until is not yet exported")
+        if a is None or state in graph:
+            return state
+        path.append(state)
+        graph[state] = (a, [])
+        for label, nxt in _successors(problem, a, state):
+            graph[state][1].append((label, walk(nxt)))
+        path.pop()
+        return state
+
+    start = walk(initial)
+    entering: dict = {}
+    for s, (a, succ) in graph.items():
+        for label, t in succ:
+            entering[t] = entering.get(t, 0) + 1
+    heads = [start] + [t for s, (a, succ) in graph.items() for label, t in succ
+                       if t in graph and (label is not None or entering[t] > 1)]
+    chains, index, after = [], {}, {}
+    for head in dict.fromkeys(heads):                   # each once, in the order found
+        state, instances = head, []
+        while True:
+            a, succ = graph[state]
+            instances.append(a)
+            if len(succ) != 1 or succ[0][0] is not None:
+                break
+            t = succ[0][1]
+            if t not in graph or entering[t] > 1:
+                break
+            state = t
+        index[head] = len(chains)
+        chains.append((head, instances, succ))
+    for c, (head, instances, succ) in enumerate(chains):
+        after[c] = [(label, index[t]) for label, t in succ if t in graph]
+    return [(head, instances) for head, instances, _ in chains], after
+
+
+def _matches(condition: dict, state: frozenset) -> bool:
+    return all((f in state) == v.bool_constant_value() for f, v in condition.items())
+
+
+def _value(expr, state: frozenset) -> bool:
+    """A ground condition of the FOND problem in a state (the true atoms)."""
+    if expr.is_bool_constant():
+        return expr.bool_constant_value()
+    if expr.is_and():
+        return all(_value(a, state) for a in expr.args)
+    if expr.is_or():
+        return any(_value(a, state) for a in expr.args)
+    if expr.is_not():
+        return not _value(expr.arg(0), state)
+    if expr.is_equals():
+        return expr.arg(0) == expr.arg(1)
+    if expr.is_fluent_exp():
+        return expr in state
+    raise Refused(f"{expr}: not a condition the policy's states decide")
+
+
+def _successors(problem, instance, state: frozenset) -> list:
+    """Each outcome of the instance in the state: (its label, or None for a deterministic one; the next state)."""
+    action = instance.action
+    em, substituter = problem.environment.expression_manager, problem.environment.substituter
+    given = dict(zip((em.ParameterExp(p) for p in action.parameters), instance.actual_parameters))
+    ground = lambda e: substituter.substitute(e, given).simplify()
+    if not all(_value(ground(c), state) for c in action.preconditions):
+        raise Refused(f"the policy's {instance} does not apply in a state it reaches")
+
+    def apply(effects):
+        adds, deletes = set(), set()
+        for e in effects:
+            if e.is_conditional() and not _value(ground(e.condition), state):
+                continue
+            (adds if ground(e.value).bool_constant_value() else deletes).add(ground(e.fluent))
+        return frozenset((state - deletes) | adds)
+    groups = getattr(action, "oneof_effects", [])
+    if not groups:
+        return [(None, apply(action.effects))]
+    if len(groups) > 1:
+        raise Refused(f"{action.name}: more than one OneOf (their outcomes combine)")
+    return [(label, apply([*action.effects, *outcome])) for label, outcome in zip(groups[0].labels, groups[0].outcomes)]
+
+
+def _chain_order(compiled: Compiled, state: frozenset, instances: list) -> set:
+    """The order a chain's causal links and threats need, from the state it starts in (as ``deorder``)."""
+    if len(instances) < 2:
+        return set()
+    from unified_planning.plans import PlanKind, SequentialPlan
+    problem = compiled.problem.clone()
+    em = problem.environment.expression_manager
+    for f in compiled.problem.initial_values:
+        problem.set_initial_value(f, em.TRUE() if f in state else em.FALSE())
+    plan = SequentialPlan(list(instances), problem.environment)
+    partial = plan.convert_to(PlanKind.PARTIAL_ORDER_PLAN, problem)
+    index = {id(a): i for i, a in enumerate(plan.actions)}
+    after = {i: {index[id(b)] for b in partial.get_adjacency_list.get(a, [])} for i, a in enumerate(plan.actions)}
+    return _closed({(i, j) for i, js in after.items() for j in js})
 
 
 def _closed(order: set) -> set:
@@ -241,4 +443,4 @@ def _walk(submodel: dict, parts: Sequence[str]) -> tuple:
     return tuple(keys)
 
 
-__all__ = ["Exported", "deorder", "export", "solve_plan"]
+__all__ = ["Exported", "deorder", "export", "export_policy", "solve_plan"]
