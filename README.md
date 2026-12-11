@@ -22,7 +22,7 @@ Planning (`third_party/unified-planning`, a fork with non-deterministic planning
 
 ```bash
 git clone --recurse-submodules https://github.com/AAU-AASPIRE/pddl-planner.git
-python third_party/unified-planning/unified_planning/engines/up_pr2/pr2/build.py   # PR2, the FOND solver
+CMAKE_POLICY_VERSION_MINIMUM=3.5 python third_party/unified-planning/unified_planning/engines/up_pr2/pr2/build.py release64   # PR2, the FOND solver (the variable for CMake 4)
 python -m pytest tests                     # station-simulator beside this repository, for packml_runtime
 ```
 
