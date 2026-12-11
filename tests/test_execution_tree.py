@@ -32,7 +32,7 @@ def planned(line):
 
 def _step(t, action: str) -> str:
     """The number of the tree's step for an action (`FillingModuleAAS_Filling`): the planner's order decides it."""
-    return next(a.get("name")[:2] for a in t.xml.find("BehaviorTree/Sequence").findall("Sequence")
+    return next(a.get("name")[:2] for a in t.xml.find("BehaviorTree/Sequence").findall("Step/Sequence")
                 if a.get("name")[3:] == action)
 
 
@@ -40,7 +40,10 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     t, shuttle, _ = planned
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
-    actions = unit.findall("Sequence")
+    actions = unit.findall("Step/Sequence")
+    # each step is one span of the unit's trace (bt-controller's Step, D48): its node, capability and resource
+    steps = unit.findall("Step")
+    assert len(steps) == len(actions) and all(s.get("node") == a.get("name") for s, a in zip(steps, actions))
     assert sorted(a.get("name")[3:] for a in actions) == sorted([
         "planarTableShuttle1AAS_Occupying", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Occupying",
         "FillingModuleAAS_Filling", "FillingModuleAAS_Releasing", "UnloadingStationAAS_Occupying",
@@ -50,6 +53,9 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     names = [nm.get("name") for nm in unit.iter() if nm.get("name")]
     assert len(names) == len(set(names)) and fill.find("Predicate").get("name") == f"{n} Pre"   # BT.CPP keys nodes by name
     assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch2"]
+    fill_step = next(s for s in steps if s.get("node").startswith(n))
+    assert (fill_step.get("capability"), fill_step.get("resource").endswith("FillingModuleAAS")) == ("Filling", True)
+    assert fill.find("Predicate").get("check") == "Pre" and fill.find("ReactiveSequence/Predicate").get("check") == "Invariant"
     node = fill.find("ReactiveSequence/Skill")
     assert node.get("call") == PINNED and json.loads(node.get("parameters")) == {"NestPosition": 70.0}
     subjects = json.loads(node.get("subjects"))
@@ -104,7 +110,7 @@ class _Run:
 
     def tick(self, node) -> bool:
         tag = node.tag
-        if tag in ("Sequence", "ReactiveSequence"):
+        if tag in ("Sequence", "ReactiveSequence", "Step"):
             return all(self.tick(c) for c in node)
         if tag.startswith("Switch"):
             cases = [node.get(f"case_{i + 1}") for i in range(int(tag[6:]))]
@@ -219,16 +225,17 @@ def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, st
     (NotPermitted, open question 24), and the tree waits until it is free and claims it again."""
     t, *_ = planned
     s = _step(t, "planarTableShuttle1AAS_Occupying")
-    claim = t.xml.find(f"BehaviorTree/Sequence/Sequence/Sequence[@name='{s} Claim']")
+    claim = t.xml.find(f"BehaviorTree/Sequence/Step/Sequence/Sequence[@name='{s} Claim']")
     assert claim is not None and claim.find("RetryUntilSuccessful/Fallback/Sequence/AwaitQuery").get("timeout_ms") == "900000"
     assert "FILTER(?other != $unit_served)" in claim.find(".//AwaitQuery").get("query")
+    assert (claim.find(".//AwaitQuery").get("phase"), claim.find(".//AwaitQuery").get("check")) == ("cond-wait", "Pre")
     call = f"{s} planarTableShuttle1AAS_Occupying call"
     run = _Run(store, refused={call: ["NotPermitted", "NotPermitted"]})
     assert run.tick(t.xml.find("BehaviorTree/Sequence")), "\n".join(map(str, run.log))
     assert [entry for entry in run.log if entry[0] == call] == [(call, False), (call, False), (call, True)]
     # Only claims wait: the module's OccupiedBy is asserted in this example, so its Occupying is called as it is.
     m = _step(t, "FillingModuleAAS_Occupying")
-    assert t.xml.find(f"BehaviorTree/Sequence/Sequence/Sequence[@name='{m} Claim']") is None
+    assert t.xml.find(f"BehaviorTree/Sequence/Step/Sequence/Sequence[@name='{m} Claim']") is None
 
 
 def test_a_claim_that_fails_otherwise_fails_the_unit(planned, store):

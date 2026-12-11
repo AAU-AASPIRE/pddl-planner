@@ -354,7 +354,7 @@ class _TreeCompiler:
         scope = _Scope(self, step)
         pre = self.ask(capability.pre, scope)
         if pre:
-            seq.append(self.node("Predicate", scope, name="Pre", query=pre))
+            seq.append(self.node("Predicate", scope, name="Pre", query=pre, check="Pre"))
         if capability.start:
             self.apply(seq, capability.start, step, "Start")
         results = f"a{index:02d}_"
@@ -367,7 +367,7 @@ class _TreeCompiler:
             invariant = self.ask(capability.invariant, scope)
             if invariant:
                 watch = ET.SubElement(seq, "ReactiveSequence", {"name": "While the call runs"})
-                watch.append(self.node("Predicate", scope, name="Invariant", query=invariant))
+                watch.append(self.node("Predicate", scope, name="Invariant", query=invariant, check="Invariant"))
                 watch.append(node)
                 node = None
         if node is not None:
@@ -389,11 +389,16 @@ class _TreeCompiler:
             scope = _Scope(self, step)
             post = self.ask(capability.post, scope)
             if post:
-                seq.append(self.node("Predicate", scope, name="Post", query=post))
+                seq.append(self.node("Predicate", scope, name="Post", query=post, check="Post"))
         for node in seq.iter():                         # BT.CPP keys a node by its tree and name, not its parents: the
             if node is not seq and node.get("name"):    # step's number keeps the Pre, End shown, ... of each step apart
                 node.set("name", f"{index:02d} {node.get('name')}")
-        return seq
+        # the step as one span of the unit's trace (bt-controller's Step, plan D48): its node, capability and resource
+        traced = ET.Element("Step", {"name": f"{label} step", "node": label,
+                                     "capability": capability.path.rstrip("/").split("/")[-1],
+                                     "resource": capability.aas})
+        traced.append(seq)
+        return traced
 
     def claimed(self, step: Step) -> Optional[int]:
         """The subject a capability claims for the unit: its End makes the subject `OccupiedBy` the unit, observed (the
@@ -422,7 +427,7 @@ class _TreeCompiler:
         call_seq = ET.SubElement(attempt, "Sequence", {"name": "Claim when free"})
         ET.SubElement(call_seq, "Script", {"name": "Claim clears the error", "code": "error:=''"})
         call_seq.append(self.node("AwaitQuery", scope, name="Free of other units", query=free,
-                                  timeout_ms=str(CLAIM_WAIT_MS)))
+                                  timeout_ms=str(CLAIM_WAIT_MS), phase="cond-wait", check="Pre"))
         call_seq.append(call)
         failed = ET.SubElement(attempt, "Sequence", {"name": "Claim failed otherwise"})
         ET.SubElement(failed, "ScriptCondition", {"name": "Not a refusal", "code": f"error != '{REFUSED}'"})
