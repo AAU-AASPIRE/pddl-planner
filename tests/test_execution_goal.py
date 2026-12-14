@@ -113,3 +113,16 @@ def test_on_filling_alone_the_fond_graph_is_the_same_as_for_the_batchs_goal(sett
         graphs.append(_order(exported.graph))
     assert graphs[0] == graphs[1]
     assert ("Filling", "Releasing_FillingModule_2", "OutOfTolerance") in graphs[1]
+
+
+def test_a_post_term_that_is_no_relation_is_refused(setting):
+    import dataclasses
+    from modplan.execution import model as m
+    from pddl_planner.execution.goal import product_goal
+    from pddl_planner.execution.sequence import Unsupported
+    reading, _, product, _, _ = setting
+    capping = next(c for c in reading.capabilities if c.path.endswith("RequiredCapabilities/Capping"))
+    compound = dataclasses.replace(capping, post=(m.And(capping.post, "x"),))
+    changed = dataclasses.replace(reading, capabilities=tuple(compound if c is capping else c for c in reading.capabilities))
+    with pytest.raises(Unsupported, match="Capping: a Post term .* is not a relation"):
+        product_goal(changed, product)

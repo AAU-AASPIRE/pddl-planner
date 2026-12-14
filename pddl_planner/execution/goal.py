@@ -20,13 +20,15 @@ LAB = "https://smartproductionlab.aau.dk/semantics/"
 REJECTED = LAB + "Rejected"
 
 
-def _post_of(reading, product: dict, keys: tuple[tuple[str, str], ...]):
-    """The reader's capability a RequiredCapability reference names (keys: the submodel, its collections, the Capability)."""
+def _post_of(reading, product: dict, keys: tuple[tuple[str, str], ...], node: str):
+    """The reader's capability a RequiredCapability reference names (keys: the submodel, its collections, the Capability).
+    One in another AAS (a step of a called sequence) is refused: its Post's elements are read relative to that AAS, the goal's
+    relative to the product's."""
     if not keys or keys[0][0] != "Submodel":
         return None
     submodel = next((s for s in product.get("submodels", []) if s.get("id") == keys[0][1]), None)
     if submodel is None:
-        return None
+        raise Unsupported(f"{node}: requires a capability of another AAS (a called sequence's); its Post is not composed yet")
     path = "/".join([submodel.get("idShort", ""), *(v for t, v in keys[1:] if t != "Capability")])
     aas = product["assetAdministrationShells"][0]["id"]
     return next((c for c in reading.capabilities if c.aas == aas and c.path == path), None)
@@ -61,7 +63,7 @@ def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Opt
         if chosen is not None and node not in chosen:
             continue
         step = order.steps[node]
-        found = [_post_of(reading, product, keys) for keys in step.requirements]
+        found = [_post_of(reading, product, keys, node) for keys in step.requirements]
         posts = [t for c in found if c is not None for t in c.post]
         if not posts:
             raise Unsupported(f"{node}: its required capability states no Post, so the step's result is unknown")
@@ -69,6 +71,8 @@ def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Opt
             if capability is None:
                 continue
             for term in capability.post:
+                if not isinstance(term, m.Condition):
+                    raise Unsupported(f"{node}: a Post term ({getattr(term, 'path', '')}) is not a relation on the unit's state")
                 if not (term.subject is not None and term.subject.to_canonical().get("subject") == 0):
                     raise Unsupported(f"{node}: a Post term ({term.path}) is not about the unit")
             subjects = subjects or capability.subjects
