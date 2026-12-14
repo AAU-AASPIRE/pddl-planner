@@ -28,7 +28,7 @@ from typing import Optional, Sequence
 
 from aas_model.constants import LAB
 
-from .problem import GOAL_ACTION, UNIT_KEY, Compiled, Refused, Step, step_of
+from .problem import GOAL_ACTION, TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
 OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
@@ -357,12 +357,12 @@ def _closed(order: set) -> set:
 
 
 def _subjects(step: Step, envs: list[dict]) -> tuple:
-    """What the step's run-time subjects are bound to, but the unit: (index, reference keys)."""
+    """What the step's run-time subjects are bound to, but the unit and its task: (index, reference keys)."""
     from modplan.execution.model import RuntimeSubject
     found = []
     for i, subject in enumerate(step.capability.subjects):
         value = step.bound.get(i)
-        if not isinstance(subject, RuntimeSubject) or value is None or value == UNIT_KEY:
+        if not isinstance(subject, RuntimeSubject) or value is None or value in (UNIT_KEY, TASK_KEY):
             continue
         found.append((i, _keys(value, envs)))
     return tuple(found)

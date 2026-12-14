@@ -47,6 +47,9 @@ DECIMALS = 9                         # FOND: a number's values rounded to this, 
 ABOVE, BELOW = float("inf"), float("-inf")
 UNIT = "unit"                       # the unit's object; the tree binds it from its blackboard
 UNIT_KEY = "{unit}"
+TASK = "task"                       # the occupant's object: the task the unit is made by (D50); the tree binds it too
+TASK_KEY = "{task}"
+TASK_KIND = f"{LAB}Task"
 NOTHING = "nothing"                 # the value of an object fluent that has none (`clear`)
 THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
 # The capability sets a line plans with; the auxiliary ones are a module's own steps, transport excepted.
@@ -272,6 +275,7 @@ class _Compiler:
         self.thing = self._type(THING)
         self.nothing = self._object(NOTHING, NOTHING, self.thing)
         self.unit = self._object(UNIT_KEY, UNIT, self.unit_type)
+        self.task = self._object(TASK_KEY, TASK, self._type("Task"))
 
     # Types and objects
     def _type(self, name: str, parent: Optional[str] = None):
@@ -286,6 +290,8 @@ class _Compiler:
         return self._type(name, spec.parent if spec and spec.parent else None) if spec else self._type(name)
 
     def _stands_for(self, iri: str):
+        if iri == TASK_KIND:                            # the occupant (D50): one task, the plan's own
+            return self._type("Task")
         if iri.startswith(TYPE_AAS):
             name = iri[len(TYPE_AAS):]
             from aas_model.types import TYPES
@@ -781,14 +787,14 @@ class _Compiler:
         self.problem.add_goal(reached())
 
     def _released(self):
-        """A unit's plan ends with every resource it occupied released (D35: its claim lasts from Occupy to Release),
-        whatever the product's goal says: no resource of the line is still `OccupiedBy` the unit."""
+        """A unit's plan ends with every resource its task occupied released (D35: its claim lasts from Occupy to Release),
+        whatever the product's goal says: no resource of the line is still `OccupiedBy` the task (D50)."""
         if OCCUPIED_BY not in self.fluents:
             return
         fluent, _ = self.fluents[OCCUPIED_BY]
         for iri, obj in self.objects.items():
-            if iri not in (NOTHING, UNIT_KEY) and self._env(iri) is not None:
-                self.problem.add_goal(self.up.Not(fluent(obj, self.unit)))
+            if iri not in (NOTHING, UNIT_KEY, TASK_KEY) and self._env(iri) is not None:
+                self.problem.add_goal(self.up.Not(fluent(obj, self.task)))
 
     def _initial(self):
         up = self.up
@@ -864,5 +870,5 @@ class _GoalScope:
         self.aas, self.subjects, self.path, self.call, self.meaning = goal.aas, goal.subjects, goal.path, None, None
 
 
-__all__ = ["ActionInfo", "Compiled", "FOND", "GOAL_ACTION", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "UNIT", "UNIT_KEY",
+__all__ = ["ActionInfo", "Compiled", "FOND", "GOAL_ACTION", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "TASK", "TASK_KEY", "UNIT", "UNIT_KEY",
            "compile_problem", "element_at", "planned_with", "requirement", "solve", "solve_policy", "step_of"]

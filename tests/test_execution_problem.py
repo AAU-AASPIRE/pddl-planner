@@ -25,7 +25,7 @@ def slice_(line):
 
 
 def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
-    from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
+    from pddl_planner.execution.problem import TASK_KEY, UNIT_KEY, compile_problem, solve
     reading, line, product, shuttle, module, place, batch = slice_
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     plan = solve(compiled)
@@ -36,10 +36,10 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
                          (shuttle, "Releasing")}
     served, move, occupy, fill = (plan[step[k]] for k in ((shuttle, "Occupying"), (shuttle, "MoveToPosition"),
                                                          (module, "Occupying"), (module, "Filling")))
-    assert served.bound == {0: shuttle, 1: UNIT_KEY}                      # the shuttle moves for the unit it serves
-    assert move.bound == {0: shuttle, 1: place, 2: UNIT_KEY}
-    assert occupy.bound == {0: module, 1: shuttle, 2: UNIT_KEY}
-    assert fill.bound == {0: module, 1: UNIT_KEY, 4: shuttle}
+    assert served.bound == {0: shuttle, 1: TASK_KEY}                      # the shuttle moves for the task it serves (D50)
+    assert move.bound == {0: shuttle, 1: place, 2: TASK_KEY}
+    assert occupy.bound == {0: module, 1: shuttle, 2: UNIT_KEY, 3: TASK_KEY}
+    assert fill.bound == {0: module, 1: UNIT_KEY, 4: shuttle, 5: TASK_KEY}
     assert fill.outcome.id == "InTolerance"
     assert step[(shuttle, "Occupying")] < step[(shuttle, "MoveToPosition")] < step[(module, "Filling")]
     # A unit's plan ends with what it occupied released, though the product's goal does not ask for it (D35): the

@@ -35,7 +35,7 @@ from aas_model.constants import LAB
 
 from modplan.execution import element_identity
 
-from .problem import UNIT_KEY, Compiled, Refused, Step, element_at, requirement
+from .problem import TASK_KEY, UNIT_KEY, Compiled, Refused, Step, element_at, requirement
 from .skill import capability_reference, parameters, skill, subject as skill_subject
 
 STATE = "https://smartproductionlab.aau.dk/state"
@@ -46,6 +46,7 @@ XSD = "http://www.w3.org/2001/XMLSchema#"
 LOCATION, ABSOLUTE_X, ABSOLUTE_Y, PLACE_TOLERANCE = (f"{LAB}{n}" for n in ("Location", "AbsoluteX", "AbsoluteY", "placeTolerance"))
 COMPARISONS = {"eq": "=", "neq": "!=", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}
 OCCUPIED_BY = f"{LAB}OccupiedBy"
+SERVES = f"{LAB}Serves"                          # task -> the unit it makes (D50)
 REFUSED = "NotPermitted"       # the error a resource answers a claim with while another unit holds it (open question 24)
 CLAIM_WAIT_MS = 900_000        # how long a unit waits for a resource another unit holds: a skill's longest run (PT15M)
 CLAIM_RETRY_MS = 200           # the pause before a refused claim is made again
@@ -339,9 +340,11 @@ class _TreeCompiler:
                 subjects.append(skill_subject(id=s.meaning, element=capability_reference(self.product, path)))
             elif step.bound.get(i) == UNIT_KEY:
                 subjects.append(skill_subject(key="unit"))
+            elif step.bound.get(i) == TASK_KEY:                 # the occupant: the instance's task (D50)
+                subjects.append(skill_subject(key="task"))
             else:
                 subjects.append(skill_subject(id=step.bound[i]))
-        resolved = parameters(capability, self.envs, {i: v for i, v in step.bound.items() if v != UNIT_KEY})
+        resolved = parameters(capability, self.envs, {i: v for i, v in step.bound.items() if v not in (UNIT_KEY, TASK_KEY)})
         node = skill(self.env(capability.aas), capability.path, subjects, resolved, name=name)
         node.set("results", results)
         return node
@@ -401,13 +404,13 @@ class _TreeCompiler:
         return traced
 
     def claimed(self, step: Step) -> Optional[int]:
-        """The subject a capability claims for the unit: its End makes the subject `OccupiedBy` the unit, observed (the
-        resource reports whom it serves). Several units of a batch run at once, each planned as if alone, so the
+        """The subject a capability claims for the unit's task: its End makes the subject `OccupiedBy` the task (D50),
+        observed (the resource reports whom it serves). Several units of a batch run at once, each planned as if alone, so the
         resource may be another's when the step comes."""
         from modplan.execution import model as m
         for term in _flat_effects(step.capability.end):
             if (term.property == OCCUPIED_BY and term.op == "assign" and isinstance(term.operand, m.SubjectRef)
-                    and step.bound.get(term.operand.index) == UNIT_KEY
+                    and step.bound.get(term.operand.index) == TASK_KEY
                     and self.kind(step.bound.get(term.subject.index), OCCUPIED_BY) == "observed"):
                 return term.subject.index
         return None
@@ -416,7 +419,7 @@ class _TreeCompiler:
         """The call of a claiming step, made once no other unit holds the resource; called again when the resource
         refuses it (`NotPermitted`: another unit took it first), any other failure fails the unit (open question 24)."""
         scope = _Scope(self, step)
-        r, u = scope.var(subject), scope.var(self.unit_subject(step))
+        r, u = scope.var(subject), scope.var(self.task_subject(step))
         free = (f"ASK {{ FILTER NOT EXISTS {{ GRAPH <{STATE}> {{ {r} <{OCCUPIED_BY}> ?other }} "
                 f"FILTER(?other != {u}) }} }}")
         seq = ET.Element("Sequence", {"name": "Claim"})
@@ -440,16 +443,18 @@ class _TreeCompiler:
         return seq
 
     @staticmethod
-    def unit_subject(step: Step) -> int:
-        return next(i for i, v in step.bound.items() if v == UNIT_KEY)
+    def task_subject(step: Step) -> int:
+        return next(i for i, v in step.bound.items() if v == TASK_KEY)
 
-    def admit(self) -> Optional[ET.Element]:
-        if not self.compiled.unit:
-            return None
+    def admit(self) -> ET.Element:
+        """The unit's initial values, and the task that makes it (D50): `Serves(task) = unit`, so that whoever reads the
+        task from a resource's `OccupiedBy` finds its unit."""
         scope = _Scope(self, Step("admit", None, {}))
-        update = " ;\n".join(write("$unit", f"<{p}>", literal(v), scope)
-                              for p, v in sorted(self.compiled.unit.items()) if v is not None)
-        return ET.Element("Update", {"name": "Admit the unit", "update": update, "bindings": f"unit={UNIT_KEY}"})
+        update = " ;\n".join([write("$task", f"<{SERVES}>", "$unit", scope)] +
+                              [write("$unit", f"<{p}>", literal(v), scope)
+                               for p, v in sorted(self.compiled.unit.items()) if v is not None])
+        return ET.Element("Update", {"name": "Admit the unit", "update": update,
+                                     "bindings": f"unit={UNIT_KEY};task={TASK_KEY}"})
 
 
 def _flat_conditions(terms):
@@ -501,9 +506,7 @@ def tree(compiled: Compiled, plan: Sequence[Step], envs: Sequence[dict], product
     compiler = _TreeCompiler(compiled, envs, product, reading)
     root = ET.Element("root", {"BTCPP_format": "4", "main_tree_to_execute": name})
     seq = ET.SubElement(ET.SubElement(root, "BehaviorTree", {"ID": name}), "Sequence", {"name": "One unit"})
-    admit = compiler.admit()
-    if admit is not None:
-        seq.append(admit)
+    seq.append(compiler.admit())
     for i, step in enumerate(plan):
         seq.append(compiler.action(step, i))
     return Tree(root, compiler.unwritten)

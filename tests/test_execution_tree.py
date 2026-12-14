@@ -13,6 +13,7 @@ from conftest import by_id_short, merged
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 STATE = "https://smartproductionlab.aau.dk/state"
 UNIT = "urn:uuid:00000000-0000-0000-0000-000000000001"
+TASK = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS/tasks/00000000-0000-0000-0000-000000000001"  # its task (D50)
 PINNED = "041502ba4149202d93eb69c944cec6633749d08ff002efd8ecd6785c9fc4d75a"
 pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
 
@@ -105,7 +106,7 @@ class _Run:
         self.store, self.outcome, self.log = store, outcome, []
         self.refused = dict(refused or {})          # a Skill's name -> [errors it answers before it succeeds]
         self.outputs = {"Weight": 2.02} if outputs is None else outputs
-        self.blackboard = {"unit": UNIT}
+        self.blackboard = {"unit": UNIT, "task": TASK}
         self.calls = 0
 
     def tick(self, node) -> bool:
@@ -149,7 +150,7 @@ class _Run:
             if node.get("name").endswith(("Occupying call", "Releasing call")):   # the device shows whom it serves
                 import rdflib
                 device = rdflib.URIRef(json.loads(node.get("subjects"))[0]["id"])
-                served = (device, rdflib.URIRef(LAB + "OccupiedBy"), rdflib.URIRef(UNIT))
+                served = (device, rdflib.URIRef(LAB + "OccupiedBy"), rdflib.URIRef(TASK))
                 state = self.store.graph(rdflib.URIRef(STATE))
                 state.add(served) if node.get("name").endswith("Occupying call") else state.remove(served)
             prefix = node.get("results")
@@ -177,8 +178,8 @@ def store(planned):
         state.add((rdflib.URIRef(subject), lab.AbsoluteX, rdflib.Literal(x)))
         state.add((rdflib.URIRef(subject), lab.AbsoluteY, rdflib.Literal(y)))
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
-    # And the shuttle's queue head, observed: the unit, as the device shows it once the shuttle is occupied.
-    state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(UNIT)))
+    # And the shuttle's queue head, observed: the task, as the device shows it once the shuttle is occupied.
+    state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(TASK)))
     return ds
 
 
@@ -192,6 +193,7 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     assert float(state.value(unit, lab.ContentVolume)) == 2.0
     assert state.value(unit, lab.Weighed).toPython() is True
     assert state.value(unit, lab.FillResult) == lab.InTolerance
+    assert state.value(rdflib.URIRef(TASK), lab.Serves) == unit           # admitted: the task that makes it (D50)
     # And it released what it occupied: neither the module, the unloading station nor the shuttle serves it any more,
     # and the unit has left the line (held by nothing).
     assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) is None
@@ -227,7 +229,7 @@ def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, st
     s = _step(t, "planarTableShuttle1AAS_Occupying")
     claim = t.xml.find(f"BehaviorTree/Sequence/Step/Sequence/Sequence[@name='{s} Claim']")
     assert claim is not None and claim.find("RetryUntilSuccessful/Fallback/Sequence/AwaitQuery").get("timeout_ms") == "900000"
-    assert "FILTER(?other != $unit_served)" in claim.find(".//AwaitQuery").get("query")
+    assert "FILTER(?other != $task_served)" in claim.find(".//AwaitQuery").get("query")
     assert (claim.find(".//AwaitQuery").get("phase"), claim.find(".//AwaitQuery").get("check")) == ("cond-wait", "Pre")
     call = f"{s} planarTableShuttle1AAS_Occupying call"
     run = _Run(store, refused={call: ["NotPermitted", "NotPermitted"]})
