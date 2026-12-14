@@ -79,6 +79,7 @@ class ActionInfo:
     outcome: Optional[object] = None
     oneofs: tuple = ()                                  # FOND: the OneOfs, in the order of the action's oneof effects
     step: Optional[str] = None                          # the product's step it carries out (its NodeId), plan D49 (2)
+    within: Optional[str] = None                        # that step's RequiredCapability (its idShort path in the product)
 
 
 @dataclass
@@ -98,6 +99,7 @@ class Step:
     capability: object
     bound: dict
     outcome: Optional[object] = None
+    within: Optional[str] = None                        # the step's RequiredCapability its requirement subjects are bound to
 
 
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
@@ -210,7 +212,7 @@ def step_of(compiled: Compiled, action_instance) -> Step:
     values = dict(zip(names, (str(v.object()) if hasattr(v, "object") else str(v) for v in action_instance.actual_parameters)))
     for index, name in info.parameters:
         bound[index] = compiled.objects[values[name]]
-    return Step(action_instance.action.name, capability, bound, info.outcome)
+    return Step(action_instance.action.name, capability, bound, info.outcome, info.within)
 
 
 # ── The compiler ─────────────────────────────────────────────────────────────
@@ -597,8 +599,12 @@ class _Compiler:
                     constants.setdefault(term.property, set()).update(v if isinstance(v, tuple) else (v,))
 
         for c in capabilities:
-            for term in [*c.pre, *c.invariant, *c.start, *c.end]:
-                walk(term, c)
+            # A capability that carries out several steps is read with each step's requirement (its values differ).
+            for step in (self.product_steps.serving(c.meaning) if self.product_steps else []) or [None]:
+                self._within = step.requirement.path if step else None
+                for term in [*c.pre, *c.invariant, *c.start, *c.end]:
+                    walk(term, c)
+        self._within = None
         for term in goal.condition:
             walk(term, _GoalScope(goal))
         for plan in (self.product_steps.steps if self.product_steps else ()):
@@ -718,7 +724,7 @@ class _Compiler:
         self._within = None
         self.problem.add_action(action)
         return name, ActionInfo(capability, tuple(params), None if self.fond else outcome, oneofs if self.fond else (),
-                                step.node if step else None)
+                                step.node if step else None, step.requirement.path if step else None)
 
     def _unit_parameter(self, capability, subjects: dict):
         """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""

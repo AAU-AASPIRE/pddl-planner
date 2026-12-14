@@ -211,3 +211,46 @@ def test_a_step_that_changes_nothing_after_the_steps_before_it_is_refused(settin
     steps["value"].append(again)
     with pytest.raises(Unsupported, match="FillingAgain: its Post is no different"):
         product_steps(reading, twice)
+
+
+def _two_fillings(setting):
+    """The vial with a second Filling step of 0.5 mL (its own RequiredCapability, Filling2), both carried out by the filling
+    module: the product, the line with it, and the steps (Filling2 needing Filling's Post)."""
+    import copy
+    import dataclasses
+    import json
+    from modplan.execution import model as m
+    from pddl_planner.execution.goal import ProductSteps, StepPlan, product_steps
+    reading, line, product, _, _ = setting
+    twice = copy.deepcopy(product)
+    described = next(s for s in twice["submodels"] if s["idShort"] == "CapabilityDescription")
+    required = next(e for e in described["submodelElements"] if e["idShort"] == "RequiredCapabilities")
+    second = copy.deepcopy(next(c for c in required["value"] if c["idShort"] == "Filling"))
+    second["idShort"] = "Filling2"
+    for prop in next(c for c in second["value"] if c["idShort"] == "PropertySet")["value"]:
+        if prop["idShort"] == "FillVolume":
+            next(v for v in prop["value"] if v["idShort"] == "Value")["value"] = "0.5"
+    required["value"].append(second)
+    first = product_steps(reading, product, steps={"Filling"})
+    one = first.steps[0]
+    req = dataclasses.replace(one.requirement, path=one.requirement.path + "2", post=tuple(
+        dataclasses.replace(t, operand=m.Element(t.operand.path.replace("/Filling/", "/Filling2/")))
+        if isinstance(t.operand, m.Element) else t for t in one.requirement.post))
+    steps = ProductSteps((one, StepPlan("Filling2", one.required, req, req.post, one.post)), first.goal)
+    return twice, [e for e in line if e is not product] + [twice], steps
+
+
+@pytest.mark.parametrize("formalism", ["PDDL21_NUMERIC", "FOND"])
+def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, formalism):
+    """Both fills' volumes in the problem (FOND: in ContentVolume's domain), each action with its own; the plan's step for
+    the second fill is bound to Filling2's requirement (the tree's Skill and checks read it)."""
+    from pddl_planner.execution import problem as p
+    reading, _, _, initial, _ = setting
+    product, line, steps = _two_fillings(setting)
+    compiled = p.compile_problem(reading, line, product, initial, formalism=getattr(p, formalism), steps=steps)
+    names = {info.step: name for name, info in compiled.actions.items() if info.step}
+    assert set(names) == {"Filling", "Filling2"}
+    assert compiled.actions[names["Filling2"]].within.endswith("RequiredCapabilities/Filling2")
+    assert p.requirement(product, LAB + "FillVolume", LAB + "Filling", compiled.actions[names["Filling2"]].within)[0] == 0.5
+    if formalism == "FOND":
+        assert {"n_0_5", "n_2"} <= {o.name for o in compiled.problem.all_objects}     # each fill's volume a step of the domain

@@ -116,7 +116,7 @@ class _Scope:
         if isinstance(operand, m.SubjectRef):
             subject = self.capability.subjects[operand.index]
             if isinstance(subject, m.RequirementSubject):
-                found = requirement(self.c.product, subject.meaning, self.capability.meaning)[0]
+                found = requirement(self.c.product, subject.meaning, self.capability.meaning, self.step.within)[0]
                 if isinstance(found, tuple):
                     raise Refused(f"{self.capability.path}: a range as a value")
                 return literal(found)
@@ -335,7 +335,7 @@ class _TreeCompiler:
         subjects = []
         for i, s in enumerate(capability.subjects):
             if isinstance(s, m.RequirementSubject):
-                _, path = requirement(self.product, s.meaning, capability.meaning)
+                _, path = requirement(self.product, s.meaning, capability.meaning, step.within)
                 subjects.append(skill_subject(id=s.meaning, element=capability_reference(self.product, path)))
             elif step.bound.get(i) == UNIT_KEY:
                 subjects.append(skill_subject(key="unit"))
