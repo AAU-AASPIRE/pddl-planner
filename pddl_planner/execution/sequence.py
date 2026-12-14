@@ -22,11 +22,13 @@ class Unsupported(ValueError):
 @dataclass(frozen=True)
 class Step:
     """A step of the sequence: its NodeId (unique in the product's sequence, a called sequence's prefixed by the call's), the
-    process it runs, and the meanings of the capabilities it requires."""
+    process it runs, the meanings of the capabilities it requires and the references to them (each the keys of the product's
+    Capability element, ``(type, value)`` pairs)."""
     node: str
     name: str
     process: tuple[tuple[str, str], ...] = ()
     required: tuple[str, ...] = ()
+    requirements: tuple[tuple[tuple[str, str], ...], ...] = ()
 
 
 @dataclass
@@ -102,8 +104,10 @@ def precedence(product: dict, others: Iterable[dict] = ()) -> Precedence:
         name = f"{prefix}{_value(element, 'NodeId') or element.get('idShort')}"
         if kind == "step":
             # Each RequiredCapability points at the product's Capability element; its meaning is the Capability's.
-            required = tuple(m for c in _children(_at(element, "RequiredCapabilities")) if (m := _meaning(_resolve(envs, _keys(c)))))
-            found.steps[name] = Step(name, _value(element, "Name") or name, _keys(_at(element, "ProcessReference")), required)
+            references = tuple(_keys(c) for c in _children(_at(element, "RequiredCapabilities")))
+            required = tuple(m for keys in references if (m := _meaning(_resolve(envs, keys))))
+            found.steps[name] = Step(name, _value(element, "Name") or name, _keys(_at(element, "ProcessReference")), required,
+                                     references)
             return [name], [name]
         if kind == "parallel":
             firsts, lasts = [], []

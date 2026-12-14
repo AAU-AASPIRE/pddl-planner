@@ -101,15 +101,16 @@ class Step:
 
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
                     capabilities: Iterable | None = None, batch: Optional[str] = None,
-                    formalism: str = PDDL21_NUMERIC) -> Compiled:
+                    formalism: str = PDDL21_NUMERIC, goal=None) -> Compiled:
     """The problem of making one unit of `product` (its type AAS environment) reach the goal of `reading` with the
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
     unit's subject being `{unit}`; the unit's other variables start at their Knowledge's initial values. `batch`: the
-    id of the AAS whose goal it is, where the reading has several. `formalism`: PDDL21_NUMERIC or FOND."""
+    id of the AAS whose goal it is, where the reading has several. `formalism`: PDDL21_NUMERIC or FOND. `goal`: the goal to
+    plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49)."""
     if formalism not in (PDDL21_NUMERIC, FOND):
         raise Refused(f"{formalism}: no such formalism")
-    goals = [g for g in reading.goals if batch in (None, g.aas)]
+    goals = [goal] if goal is not None else [g for g in reading.goals if batch in (None, g.aas)]
     if len(goals) != 1:
         raise Refused(f"{len(goals)} goals{'' if batch else ' and no batch named'}: the problem needs one")
     return _Compiler(reading, envs, product, dict(initial or {}), formalism).compile(
