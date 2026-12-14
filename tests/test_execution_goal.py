@@ -335,3 +335,34 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
     used = {r.action_instance.action.name.split("AAS_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
     assert {"Filling", "Stoppering", "Capping", "Capture", "Scrap_if_OutOfTolerance", "Scrap_if_Failed"} <= used
+
+
+@needs_pr2
+def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
+    """Plan D52 (2), (3): the Process AAS made from the product has a node per step; each holds its leaf and the claim
+    that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit."""
+    from aas_model.id_injector import inject_ids
+    from aas_model.process_instances import vial_2ml_process
+    from modreg import model
+    from pddl_planner.execution.export import export_policy
+    from pddl_planner.execution.problem import FOND, solve_policy
+    reading, line, *_ = whole
+    process = vial_2ml_process()
+    inject_ids(process)
+    compiled = _whole(whole, FOND)
+    exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
+    assert exported.findings == () and exported.losses == ()
+    graph = exported.graph
+    short = lambda p: p.replace(graph.root + "/", "")
+    steps = {short(p): n for p, n in graph.nodes.items() if p.rsplit("/", 1)[0] == graph.root and n.children}
+    assert set(steps) == {"Filling", "Stoppering", "Capping", "Inspection"}
+    assert {name: n.refines.rsplit(".", 1)[-1] for name, n in steps.items()} == {
+        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Inspection": "Step_0003"}
+    assert {short(c) for c in steps["Filling"].children} == {
+        "Filling/Occupying_FillingModule", "Filling/Filling", "Filling/Releasing_FillingModule"}
+    assert not any(e.guarded for n in steps.values() for e in n.edges)          # inside a step, one way only
+    exits = {(short(e.first), short(e.second), e.outcome.rsplit("/", 1)[-1], short(e.leaf))
+             for e in graph.nodes[graph.root].edges if e.guarded}
+    assert exits == {("Filling", "Stoppering", "InTolerance", "Filling/Filling"),
+                     ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
+                     ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture")}

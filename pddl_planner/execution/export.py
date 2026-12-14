@@ -16,9 +16,13 @@ threats; unified planning's conversion reads no outcome, so a chain that branche
 last, and only the guarded edges lead past a branching step). The goal actions
 of a disjunctive goal (``GOAL_ACTION``) are passed through.
 
-Not yet: loops as Repeat/Until (a policy that returns to a state is refused), leaves grouped under the Bill of Process
-step they refine, and open bindings (the scheduler's, step 8). ``tree.py`` stays for comparison until the controller
-runs the graph (step 7).
+Where the Process AAS has a node per step of the product (aas-model's ``process_from_product``, plan D52), the leaves are
+nested under the steps they serve (``nest``): a step's claim with its leaf, the same tail after each outcome one leaf with
+the guard on the step's exit, edges between steps lifted to their nodes; what that orders anew is in ``losses``. Without
+such nodes the graph is flat, as before.
+
+Not yet: loops as Repeat/Until (a policy that returns to a state is refused), and open bindings (the scheduler's, step 8).
+``tree.py`` stays for comparison until the controller runs the graph (step 7).
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ class Exported:
     environment: dict                                   # the Process AAS with the graph written
     findings: tuple = ()                                # the warnings of the reader and the bound checks
     steps: dict = field(default_factory=dict)           # leaf path -> the plan's Step
+    losses: tuple = ()                                  # what nesting under the steps orders that the plan did not (D52)
 
 
 def solve_plan(compiled: Compiled, engine: str = "enhsp"):
@@ -81,22 +86,27 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
     steps, before = deorder(compiled, plan)
+    skeleton = _skeleton(process)
+    if _step_nodes(compiled, skeleton):
+        return _assemble(compiled, steps, _pairs(steps, before), list(envs), process, reading, skeleton)
     graph, leaves = _graph(steps, before, list(envs), process)
     return _publish(graph, leaves, process, reading)
 
 
-def _publish(graph, leaves: dict, process: dict, reading) -> Exported:
-    """Write the graph into the Process AAS, read it back and check it with the bound capabilities."""
+def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = frozenset(), losses: tuple = ()) -> Exported:
+    """Write the graph into the Process AAS, read it back and check it with the bound capabilities. ``kept``: the nodes
+    beside the EntryNode that the Process AAS has and the graph keeps (the steps' nodes)."""
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
-    origin = {path: (path if path == graph.root and _has_structure(process, graph.submodel) else None) for path in graph.nodes}
+    has = _has_structure(process, graph.submodel)
+    origin = {path: (path if has and (path == graph.root or path in kept) else None) for path in graph.nodes}
     written = write_graph(graph, process, origin)
     again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
     findings = tuple(sorted({*again.findings, *check_bound(graph, reading)}, key=lambda f: (f.path, f.code)))
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
         raise Refused(f"the plan's graph breaks the rules of section 17: {', '.join(errors)}")
-    return Exported(graph, written, findings, leaves)
+    return Exported(graph, written, findings, leaves, losses)
 
 
 def _has_structure(process: dict, submodel: str) -> bool:
@@ -106,9 +116,16 @@ def _has_structure(process: dict, submodel: str) -> bool:
 def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
     from modplan.execution.graph import Graph, Node
     shell, submodel, root = _structure(process)
-    kept = list(range(len(steps)))
     names = _names(steps)
     nodes, leaves = _leaves(steps, names, root, envs)
+    edges = _edges(_pairs(steps, before), names, root)
+    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
+    return Graph(shell, submodel, root, nodes), leaves
+
+
+def _pairs(steps: list[Step], before: set) -> list[tuple]:
+    """The plan's direct order, (i, j, the outcome of i that guards it or None)."""
+    kept = list(range(len(steps)))
     order = set(before)
     # A step whose outcome the plan assumed guards the edges after it. A node runs when one edge into it holds (17.2), so
     # a step beside it could lead past the guard: each is ordered as the plan ran it, before or after the guarded step.
@@ -118,10 +135,8 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
             if p != g and (p, g) not in order and (g, p) not in order:
                 order.add((p, g) if p < g else (g, p))
         order = _closed(order)
-    direct = sorted((i, j) for i, j in order if not any((i, k) in order and (k, j) in order for k in names))
-    edges = _edges([(i, j, guards.get(i)) for i, j in direct], names, root)
-    nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
-    return Graph(shell, submodel, root, nodes), leaves
+    direct = sorted((i, j) for i, j in order if not any((i, k) in order and (k, j) in order for k in kept))
+    return [(i, j, guards.get(i)) for i, j in direct]
 
 
 def _structure(process: dict) -> tuple[str, str, str]:
@@ -130,25 +145,30 @@ def _structure(process: dict) -> tuple[str, str, str]:
     return shell["id"], existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURE}", f"{STRUCTURE}/EntryNode"
 
 
-def _names(steps: list[Step]) -> dict[int, str]:
-    """Each step's leaf name: its capability's idShort, Occupying and Releasing with their resource's, numbered apart."""
+def _names(steps: list[Step], reserved: frozenset = frozenset(), only=None) -> dict[int, str]:
+    """Each step's leaf name: its capability's idShort, Occupying and Releasing with their resource's, numbered apart (and
+    apart from ``reserved``); ``only`` the steps to name (all by default)."""
     names: dict[int, str] = {}
     for i, step in enumerate(steps):
+        if only is not None and i not in only:
+            continue
         base = re.sub(r"[^A-Za-z0-9_]", "_", step.capability.path.rsplit("/", 1)[-1])
         if step.capability.meaning in (OCCUPYING, RELEASING):
             base += "_" + re.sub(r"[^A-Za-z0-9_]", "_", step.capability.aas.rstrip("/").rsplit("/", 1)[-1].removesuffix("AAS"))
         name, n = base, 2
-        while name in names.values():
+        while name in names.values() or name in reserved:
             name, n = f"{base}_{n}", n + 1
         names[i] = name
     return names
 
 
-def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict]) -> tuple[dict, dict]:
+def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict], parent=None) -> tuple[dict, dict]:
+    """A leaf per named step, under ``root`` or the node ``parent`` gives (step index -> its path)."""
     from modplan.execution.graph import Binding, Node
     nodes, leaves = {}, {}
-    for i, step in enumerate(steps):
-        path = f"{root}/{names[i]}"
+    for i in names:
+        step = steps[i]
+        path = f"{parent(i) if parent else root}/{names[i]}"
         leaves[path] = step
         nodes[path] = Node(path, capability=step.capability.meaning,
                            binding=Binding(resource=step.capability.aas, subjects=_subjects(step, envs),
@@ -180,20 +200,85 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
     chains, after = _chains(compiled, policy)
     instances, order, first, last = _ordered(compiled, chains, after)
     steps, pairs = [step_of(compiled, a) for a in instances], []
-    names = _names(steps)
-    shell, submodel, root = _structure(process)
-    nodes, leaves = _leaves(steps, names, root, list(envs))
     for i, j in sorted(order):
-        if not any((i, k) in order and (k, j) in order for k in names):
+        if not any((i, k) in order and (k, j) in order for k in range(len(steps))):
             pairs.append((i, j, None))
     for c, successors in after.items():
         outcomes = {o.id: o.meaning for t in compiled.actions[steps[last[c]].action].oneofs for o in t.outcomes}
         for label, d in successors:
             for j in first[d]:
                 pairs.append((last[c], j, outcomes.get(label) if label is not None else None))
-    edges = _edges(sorted(pairs, key=lambda p: (p[0], p[1], p[2] or "")), names, root)
+    pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
+    skeleton = _skeleton(process)
+    if _step_nodes(compiled, skeleton):
+        return _assemble(compiled, steps, pairs, list(envs), process, reading, skeleton)
+    names = _names(steps)
+    shell, submodel, root = _structure(process)
+    nodes, leaves = _leaves(steps, names, root, list(envs))
+    edges = _edges(pairs, names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))
     return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading)
+
+
+# ── Nested under the product's steps (D52) ───────────────────────────────────
+
+def _skeleton(process: dict):
+    """The Process AAS's graph as it stands (the steps' nodes ``process_from_product`` made), or None."""
+    from modplan.execution import read_graph
+    _, submodel, _ = _structure(process)
+    return next((g for g in read_graph(process).graphs if g.submodel == submodel), None)
+
+
+def _step_nodes(compiled: Compiled, skeleton) -> dict:
+    """The EntryNode's children named after a step some action carries out: name -> Node."""
+    if skeleton is None:
+        return {}
+    served = {info.step for info in compiled.actions.values() if info.step is not None}
+    children = skeleton.nodes[skeleton.root].children
+    return {p.rsplit("/", 1)[-1]: skeleton.nodes[p] for p in children if p.rsplit("/", 1)[-1] in served}
+
+
+def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,
+              skeleton) -> Exported:
+    """The plan's leaves under the steps' nodes (``nest``), written into the Process AAS."""
+    from dataclasses import replace
+    from modplan.execution.graph import Edge, Graph
+    from .nest import nest
+    shell, submodel, root = _structure(process)
+    step_nodes = _step_nodes(compiled, skeleton)
+    order = [(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in skeleton.nodes[skeleton.root].edges]
+    nesting = nest(compiled, steps, pairs, step_nodes, order)
+    names = {}                                    # apart among siblings: a step's leaf may be named as its node
+    for scope in {nesting.home[i] for i in nesting.kept}:
+        names.update(_names(steps, frozenset() if scope else frozenset(step_nodes),
+                            {i for i in nesting.kept if nesting.home[i] == scope}))
+    at = lambda i: f"{root}/{nesting.home[i]}" if nesting.home[i] else root
+    nodes, leaves = _leaves(steps, names, root, envs, parent=at)
+    path = lambda token: f"{root}/{token}" if isinstance(token, str) else f"{at(token)}/{names[token]}"
+    shown = lambda token: token if isinstance(token, str) else names[token]
+    for scope, found in nesting.edges.items():
+        here = f"{root}/{scope}" if scope else root
+        children = sorted({p for p in (*nodes, *(f"{root}/{n}" for n in step_nodes)) if p.rsplit("/", 1)[0] == here})
+        taken, edges = {c.rsplit("/", 1)[-1] for c in children}, []
+        for a, b, outcome, guard in sorted(found, key=lambda e: (str(e[0]), str(e[1]), e[2] or "")):
+            name, n = f"{shown(a)}_{shown(b)}", 2
+            while name in taken:
+                name, n = f"{shown(a)}_{shown(b)}_{n}", n + 1
+            taken.add(name)
+            edges.append(Edge(f"{here}/{name}", path(a), path(b), outcome=outcome,
+                              leaf=path(guard) if guard is not None else None))
+        old = skeleton.nodes[here] if scope is None else step_nodes[scope]
+        nodes[here] = replace(old, children=tuple(children), edges=tuple(sorted(edges, key=lambda e: e.path)),
+                              capability=None, binding=None)
+    for name, old in step_nodes.items():          # a step whose leaves have no edge among them
+        here = f"{root}/{name}"
+        if here not in nodes:
+            nodes[here] = replace(old, children=tuple(sorted(p for p in nodes if p.rsplit("/", 1)[0] == here)), edges=(),
+                                  capability=None, binding=None)
+    losses = tuple(f"{shown(a)} before {shown(b)}: {n} pair(s) of their leaves the plan did not order"
+                   for a, b, n in nesting.losses)
+    graph = Graph(shell, submodel, root, nodes)
+    return _publish(graph, leaves, process, reading, frozenset(f"{root}/{n}" for n in step_nodes), losses)
 
 
 def _ordered(compiled: Compiled, chains: list, after: dict) -> tuple[list, set, dict, dict]:
