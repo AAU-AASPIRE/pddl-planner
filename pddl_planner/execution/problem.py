@@ -78,6 +78,7 @@ class ActionInfo:
     parameters: tuple[tuple[int, str], ...]
     outcome: Optional[object] = None
     oneofs: tuple = ()                                  # FOND: the OneOfs, in the order of the action's oneof effects
+    step: Optional[str] = None                          # the product's step it carries out (its NodeId), plan D49 (2)
 
 
 @dataclass
@@ -101,19 +102,24 @@ class Step:
 
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
                     capabilities: Iterable | None = None, batch: Optional[str] = None,
-                    formalism: str = PDDL21_NUMERIC, goal=None) -> Compiled:
+                    formalism: str = PDDL21_NUMERIC, goal=None, steps=None) -> Compiled:
     """The problem of making one unit of `product` (its type AAS environment) reach the goal of `reading` with the
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
     unit's subject being `{unit}`; the unit's other variables start at their Knowledge's initial values. `batch`: the
     id of the AAS whose goal it is, where the reading has several. `formalism`: PDDL21_NUMERIC or FOND. `goal`: the goal to
-    plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49)."""
+    plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49). `steps`: the
+    product's steps (`goal.product_steps`, plan D49 (2)): a capability that carries out a step becomes one action per step it
+    carries out, its requirement subjects bound to that step's requirement and needing the Posts of the steps right before it;
+    the goal, unless `goal` is given, is theirs."""
     if formalism not in (PDDL21_NUMERIC, FOND):
         raise Refused(f"{formalism}: no such formalism")
+    if goal is None and steps is not None:
+        goal = steps.goal
     goals = [goal] if goal is not None else [g for g in reading.goals if batch in (None, g.aas)]
     if len(goals) != 1:
         raise Refused(f"{len(goals)} goals{'' if batch else ' and no batch named'}: the problem needs one")
-    return _Compiler(reading, envs, product, dict(initial or {}), formalism).compile(
+    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps).compile(
         list(capabilities) if capabilities is not None else [c for c in reading.capabilities if planned_with(c)], goals[0])
 
 
@@ -142,9 +148,10 @@ def element_at(envs: list[dict], identity: str) -> Optional[dict]:
     return None
 
 
-def requirement(product: dict, meaning: str, capability_meaning: Optional[str] = None) -> tuple:
+def requirement(product: dict, meaning: str, capability_meaning: Optional[str] = None, within: Optional[str] = None) -> tuple:
     """The product's requirement with `meaning` (a number, or (min, max) for a range) and the idShort path of its
-    element (from the submodel's idShort); the required capability with the capability's meaning first."""
+    element (from the submodel's idShort); the one in the required capability at `within` (its idShort path, a step's) first,
+    then the required capability with the capability's meaning."""
     found = []
     for sm in product.get("submodels", []):
         for container in sm.get("submodelElements", []):
@@ -156,7 +163,8 @@ def requirement(product: dict, meaning: str, capability_meaning: Optional[str] =
                         if meaning in _supplemental(value) or meaning in _supplemental(prop):
                             path = "/".join((sm["idShort"], container["idShort"], capability["idShort"], "PropertySet",
                                              prop["idShort"], value["idShort"]))
-                            found.append((0 if capability_meaning in _supplemental(marker) else 1, value, path))
+                            mine = within is not None and path.startswith(within + "/")
+                            found.append((0 if mine else 1 if capability_meaning in _supplemental(marker) else 2, value, path))
     if not found:
         raise Refused(f"the product states no {meaning}")
     _, value, path = sorted(found, key=lambda f: f[0])[0]
@@ -237,7 +245,7 @@ def _children(element: dict) -> list[dict]:
 
 
 class _Compiler:
-    def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC):
+    def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC, steps=None):
         from unified_planning import shortcuts as up
         self.up = up
         self.fond = formalism == FOND
@@ -246,6 +254,8 @@ class _Compiler:
         self.steps: dict[str, dict[tuple[float, float], float]] = {}   # FOND: (value, delta) -> the value after
         self._touched: set = set()                      # FOND: the numbers an outcome (or the action) changed so far
         self.reading, self.envs, self.product, self.initial = reading, envs, product, initial
+        self.product_steps = steps                      # goal.ProductSteps, or None: no action is a step's
+        self._within: Optional[str] = None              # the requirement the action being compiled is bound to
         self.problem = up.Problem("line")
         self.types: dict[str, object] = {}
         self.objects: dict[str, object] = {}            # IRI -> UP object
@@ -353,7 +363,7 @@ class _Compiler:
 
     # Operands
     def _requirement(self, meaning: str, capability_meaning: Optional[str]):
-        return requirement(self.product, meaning, capability_meaning)[0]
+        return requirement(self.product, meaning, capability_meaning, self._within)[0]
 
     def _value(self, operand, capability, subjects: dict, *, numeric: bool):
         """A UP expression for `operand` in an action of `capability` (`subjects`: index -> UP object or parameter)."""
@@ -591,6 +601,9 @@ class _Compiler:
                 walk(term, c)
         for term in goal.condition:
             walk(term, _GoalScope(goal))
+        for plan in (self.product_steps.steps if self.product_steps else ()):
+            for term in plan.before:
+                walk(term, _GoalScope(self.product_steps.goal))
         starts = [(p, v) for (s, p), v in self.initial.items()]
         starts += [(p, k.initial.value) for p, k in self.knowledge.items() if k.initial is not None]
         for prop, v in starts:
@@ -623,10 +636,13 @@ class _Compiler:
             self.steps[prop] = step
 
     # Actions
-    def _action(self, capability) -> tuple[str, ActionInfo]:
+    def _action(self, capability, step=None, several: bool = False) -> tuple[str, ActionInfo]:
+        """The action of `capability`; given the product's `step` it carries out, the action for that step (named after it
+        where the capability carries out `several`)."""
         from modplan.execution import model as m
         up = self.up
-        name = _name(f"{_local(capability.aas)}_{capability.path.split('/')[-1]}")
+        name = _name(f"{_local(capability.aas)}_{capability.path.split('/')[-1]}" + (f"_for_{step.node}" if several else ""))
+        self._within = step.requirement.path if step else None
         params, subjects = [], {}
         for i, s in enumerate(capability.subjects):
             if isinstance(s, m.RuntimeSubject):
@@ -693,13 +709,42 @@ class _Compiler:
                     self._effect(effect, capability, subjects, action, olds)
         for term in capability.post:
             self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
+        if step is not None:
+            unit = self._unit_parameter(capability, subjects)
+            for term in step.before:
+                condition = self._condition(term, _GoalScope(self.product_steps.goal), {0: unit}, action)
+                if condition is not None:
+                    action.add_precondition(condition)
+        self._within = None
         self.problem.add_action(action)
-        return name, ActionInfo(capability, tuple(params), None if self.fond else outcome, oneofs if self.fond else ())
+        return name, ActionInfo(capability, tuple(params), None if self.fond else outcome, oneofs if self.fond else (),
+                                step.node if step else None)
+
+    def _unit_parameter(self, capability, subjects: dict):
+        """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""
+        from modplan.execution import model as m
+        from aas_model.types import TYPES
+        found = []
+        for i, s in enumerate(capability.subjects):
+            if isinstance(s, m.RuntimeSubject) and s.stands_for.startswith(TYPE_AAS):
+                at = s.stands_for[len(TYPE_AAS):]
+                while at and at != "Product":
+                    at = TYPES[at].parent if at in TYPES else None
+                if at == "Product":
+                    found.append(i)
+        if len(found) != 1:
+            raise Refused(f"{capability.path}: carries out a step of the product, but has {len(found)} units among its subjects")
+        return subjects[found[0]]
 
     def compile(self, capabilities: list, goal) -> Compiled:
         if self.fond:
             self._find_domains(capabilities, goal)
-        actions = dict(self._action(c) for c in capabilities)
+        actions = {}
+        for c in capabilities:
+            serving = self.product_steps.serving(c.meaning) if self.product_steps else []
+            for step in serving or [None]:
+                name, info = self._action(c, step, len(serving) > 1)
+                actions[name] = info
         for term in goal.condition:
             condition = self._condition(term, _GoalScope(goal), {0: self.unit})
             if self.fond and _disjunctive(condition):

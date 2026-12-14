@@ -12,6 +12,7 @@ earlier one (partial, then full stoppering): the goal is the state the Posts rea
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Iterable, Optional
 
 from .sequence import Precedence, Unsupported, precedence
@@ -47,44 +48,91 @@ def _key(term) -> tuple:
     return ("term", id(term))
 
 
-def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None):
-    """The goal of a unit of ``product`` (its AAS environment; ``others``: the AASs a ``call`` node's sequence may be in): every
-    step's Post in the sequence's order, or the unit rejected. ``steps``: only the steps with these NodeIds. Refused: a step
-    whose required capability has no Post, a Post that is about another subject than the unit."""
+@dataclass(frozen=True)
+class StepPlan:
+    """A step of the product's sequence as the planner needs it (plan D49 (2)): its NodeId, the meanings of the capabilities it
+    requires, the reader's RequiredCapability (whose PropertySet the step's requirement subjects are bound to; ``path`` from its
+    submodel's idShort), its Post, and ``before``: the Posts of the steps right before it, which its actions need."""
+    node: str
+    required: tuple[str, ...]
+    requirement: object
+    post: tuple
+    before: tuple
+
+
+@dataclass(frozen=True)
+class ProductSteps:
+    """The product's steps in the sequence's order and the goal they give."""
+    steps: tuple[StepPlan, ...]
+    goal: object
+
+    def serving(self, meaning: Optional[str]) -> list[StepPlan]:
+        """The steps a capability of ``meaning`` carries out: those requiring it or one it specializes."""
+        from aas_model.required_posts import SPECIALIZES
+        lineage, at = [], meaning
+        while at:
+            lineage.append(at)
+            at = SPECIALIZES.get(at)
+        return [s for s in self.steps if set(lineage) & set(s.required)]
+
+
+def _compose(terms_in_order) -> dict:
+    reached: dict[tuple, object] = {}
+    for term in terms_in_order:
+        reached.pop(_key(term), None)
+        reached[_key(term)] = term
+    return reached
+
+
+def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None) -> ProductSteps:
+    """The steps of a unit of ``product`` (its AAS environment; ``others``: the AASs a ``call`` node's sequence may be in) and
+    its goal: every step's Post in the sequence's order, or the unit rejected. ``steps``: only the steps with these NodeIds
+    (the others are left out, and so is what they would leave). Refused: a step whose required capability has no Post, or
+    whose Post is no different from the state the steps before it leave; a Post term that is no relation on the unit."""
     from modplan.execution import model as m
 
     order = precedence(product, others)
-    chosen = None if steps is None else set(steps)
-    if chosen is not None and (unknown := chosen - set(order.steps)):
+    chosen = set(order.steps) if steps is None else set(steps)
+    if unknown := chosen - set(order.steps):
         raise Unsupported(f"{', '.join(sorted(unknown))}: no such step in the sequence")
-    reached: dict[tuple, object] = {}
+    nodes = [n for n in _in_order(order) if n in chosen]
+    posts: dict[str, tuple] = {}
+    requirements: dict[str, object] = {}
     subjects = None
-    for node in _in_order(order):
-        if chosen is not None and node not in chosen:
-            continue
+    for node in nodes:
         step = order.steps[node]
-        found = [_post_of(reading, product, keys, node) for keys in step.requirements]
-        posts = [t for c in found if c is not None for t in c.post]
-        if not posts:
+        found = [c for c in (_post_of(reading, product, keys, node) for keys in step.requirements) if c is not None]
+        terms = tuple(t for c in found for t in c.post)
+        if not terms:
             raise Unsupported(f"{node}: its required capability states no Post, so the step's result is unknown")
-        for capability in found:
-            if capability is None:
-                continue
-            for term in capability.post:
-                if not isinstance(term, m.Condition):
-                    raise Unsupported(f"{node}: a Post term ({getattr(term, 'path', '')}) is not a relation on the unit's state")
-                if not (term.subject is not None and term.subject.to_canonical().get("subject") == 0):
-                    raise Unsupported(f"{node}: a Post term ({term.path}) is not about the unit")
-            subjects = subjects or capability.subjects
-        for term in posts:
-            reached.pop(_key(term), None)
-            reached[_key(term)] = term
+        for term in terms:
+            if not isinstance(term, m.Condition):
+                raise Unsupported(f"{node}: a Post term ({getattr(term, 'path', '')}) is not a relation on the unit's state")
+            if not (term.subject is not None and term.subject.to_canonical().get("subject") == 0):
+                raise Unsupported(f"{node}: a Post term ({term.path}) is not about the unit")
+        posts[node], requirements[node] = terms, found[0]
+        subjects = subjects or found[0].subjects
+    plans = []
+    for node in nodes:
+        earlier = [a for a in nodes if (a, node) in order.before]
+        state = _compose(t for a in earlier for t in posts[a])
+        if all(_key(t) in state and state[_key(t)].to_canonical() == t.to_canonical() for t in posts[node]):
+            raise Unsupported(f"{node}: its Post is no different from the state the steps before it leave")
+        right_before = [a for a in earlier if not any((a, c) in order.before for c in earlier)]
+        plans.append(StepPlan(node, order.steps[node].required, requirements[node], posts[node],
+                              tuple(_compose(t for a in right_before for t in posts[a]).values())))
     aas = product["assetAdministrationShells"][0]["id"]
     path = "ProductionSequence/Goal"
     rejected = m.Condition(f"{path}/Rejected", m.Fluent(f"{path}/Rejected/Fluent", REJECTED, m.SubjectRef(0)), "eq",
                            m.Literal("boolean", True, "xs:boolean"))
-    good = m.And(tuple(reached.values()), f"{path}/Good")
-    return m.Goal(aas=aas, path=path, subjects=tuple(subjects or ()), condition=(m.Or((good, rejected), path),))
+    good = m.And(tuple(_compose(t for n in nodes for t in posts[n]).values()), f"{path}/Good")
+    goal = m.Goal(aas=aas, path=path, subjects=tuple(subjects or ()), condition=(m.Or((good, rejected), path),))
+    return ProductSteps(tuple(plans), goal)
 
 
-__all__ = ["product_goal"]
+def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None):
+    """The goal of a unit of ``product``: ``product_steps(...).goal``."""
+    return product_steps(reading, product, others, steps).goal
+
+
+__all__ = ["ProductSteps", "StepPlan", "product_goal", "product_steps"]
