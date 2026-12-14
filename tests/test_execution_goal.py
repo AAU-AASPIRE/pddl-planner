@@ -272,3 +272,54 @@ def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, forma
     assert p.requirement(product, LAB + "FillVolume", LAB + "Filling", compiled.actions[names["Filling2"]].within)[0] == 0.5
     if formalism == "FOND":
         assert {"n_0_5", "n_2"} <= {o.name for o in compiled.problem.all_objects}     # each fill's volume a step of the domain
+
+
+# ── the whole line (plan 4.14 step 6f (5)) ───────────────────────────────────
+
+@pytest.fixture(scope="module")
+def whole(whole_line):
+    from modplan.execution import read
+    from pddl_planner.execution.goal import product_steps
+    from pddl_planner.execution.problem import UNIT_KEY
+    shuttle = by_id_short(whole_line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
+    reading = read(merged(whole_line))
+    product = by_id_short(whole_line, "Vial2mLAAS")
+    return reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, product_steps(reading, product)
+
+
+def _whole(whole, formalism):
+    from pddl_planner.execution.problem import compile_problem
+    reading, line, product, initial, steps = whole
+    return compile_problem(reading, line, product, initial, formalism=formalism, steps=steps)
+
+
+def test_the_whole_line_rejects_a_unit_out_of_tolerance_or_failed_and_nothing_else(whole):
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    compiled = _whole(whole, PDDL21_NUMERIC)
+    scraps = {n.rsplit("_", 1)[-1]: a for n, a in ((a.name, a) for a in compiled.problem.actions) if "_Scrap" in n}
+    assert set(scraps) == {"OutOfTolerance", "Failed"}
+    assert "inspectionresult" in " ".join(str(p) for p in scraps["Failed"].preconditions).lower()
+    steps = {info.step for info in compiled.actions.values()}
+    assert {"Filling", "Stoppering", "Capping", "Inspection"} <= steps
+
+
+@pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
+def test_the_whole_line_plans_its_steps_in_order_on_their_nominal_outcomes(whole):
+    """Each OneOf assumed at its outcome the goal accepts (Passed, though Failed sorts first); a step's Post numeric
+    equality as a precondition (ContentVolume = 2 before Stoppering) is one ENHSP finds."""
+    from pddl_planner.execution.export import solve_plan
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    compiled = _whole(whole, PDDL21_NUMERIC)
+    done = [compiled.actions[a.action.name].step for a in solve_plan(compiled).actions]
+    assert [s for s in done if s] == ["Filling", "Stoppering", "Capping", "Inspection"]
+    assert not any("Scrap" in str(a.action.name) for a in solve_plan(compiled).actions)
+
+
+@needs_pr2
+def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_others(whole):
+    from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
+    policy = solve_policy(_whole(whole, FOND))
+    assert policy.is_strong_cyclic
+    used = {r.action_instance.action.name.split("AAS_", 1)[-1] for r in policy.policy
+            if not r.action_instance.action.name.startswith(GOAL_ACTION)}
+    assert {"Filling", "Stoppering", "Capping", "Capture", "Scrap_if_OutOfTolerance", "Scrap_if_Failed"} <= used

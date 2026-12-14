@@ -53,6 +53,21 @@ def line() -> list[dict]:
             built(planar_table()), built(planar_shuttle_1()), built(unloading_station())]
 
 
+@_pytest.fixture(scope="session")
+def whole_line(line) -> list[dict]:
+    """The slice and the stations after Filling (plan 4.14 step 6f): stoppering, capping and inspection."""
+    from aas_model.resource_instances.stations.capping_station import capping_station
+    from aas_model.resource_instances.stations.inspection_station import inspection_station
+    from aas_model.resource_instances.stations.stoppering_station import stoppering_station
+    from aas_model.id_injector import inject_ids
+    from modreg import model
+
+    def built(asset):
+        inject_ids(asset)
+        return model.environment(asset)
+    return [*line, *(built(f()) for f in (stoppering_station, capping_station, inspection_station))]
+
+
 def by_id_short(envs: list[dict], id_short: str) -> dict:
     return next(e for e in envs if e["assetAdministrationShells"][0]["idShort"] == id_short)
 
