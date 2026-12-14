@@ -13,7 +13,7 @@ The first formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every ca
 - **Actions.** One per capability a line plans with: offered and module-control capabilities and transport. Its
   run-time subjects are its parameters; fixed subjects and the product's requirements are constants.
 - **Relaxed and monitored** (never dropped): invariants become preconditions, durations and During effects go, a
-  `OneOf` is determinised to its first outcome, a value only the call gives (an output, a `measured` effect) is not
+  `OneOf` is determinised to its nominal outcome (the first that leaves no value the product's goal rejects), a value only the call gives (an output, a `measured` effect) is not
   planned with. Each is a `Loss` the tree covers at run time.
 
 The second is FOND (`formalism=FOND`, D47, plan 4.14 step 6d), for PR2, which is propositional: each `OneOf` is a
@@ -461,6 +461,10 @@ class _Compiler:
             raise Refused(f"{term.path}: {term.op}")
         if kind == "boolean":
             return f if (term.op == "eq") == bool(value) else up.Not(f)
+        if term.op == "eq" and action is not None:
+            # As both bounds: ENHSP's heuristics take a precondition `(= x 2)` that only increases reach for a dead end
+            # (a goal's they do not; blind search finds the plan). The same states.
+            return up.And(up.GE(f, value), up.LE(f, value))
         return ops[term.op](f, value)
 
     def _effect(self, term, capability, subjects, action, olds, out=None):
@@ -663,8 +667,8 @@ class _Compiler:
             if isinstance(s, m.RuntimeSubject):
                 params.append((i, _name(s.name).lower()))
         oneofs = tuple(t for t in [*capability.start, *capability.end] if isinstance(t, m.OneOf))
-        outcome = oneofs[0].outcomes[0] if oneofs else None
-        considered = [o for t in oneofs for o in (t.outcomes if self.fond else t.outcomes[:1])]
+        outcome = self._nominal(oneofs[0]) if oneofs else None
+        considered = [o for t in oneofs for o in (t.outcomes if self.fond else (self._nominal(t),))]
         effects = [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)] + \
             [e for o in considered for e in o.effects]
         hidden = {}                                     # (property, subject index) -> the parameter of its old value
@@ -717,10 +721,11 @@ class _Compiler:
                 changed_in_groups |= in_group
                 action.add_oneof_effect(outcomes, labels=tuple(o.id for o in term.outcomes))
             else:
-                for other in term.outcomes[1:]:
+                nominal = self._nominal(term)
+                for other in (o for o in term.outcomes if o is not nominal):
                     self._loss(capability, f"{capability.path}#{other.id}", "oneOf", "determinised",
                                f"{other.id}: the tree switches on the outcome and replans")
-                for effect in term.outcomes[0].effects:             # each OneOf its own first outcome
+                for effect in nominal.effects:                      # each OneOf its own nominal outcome
                     self._effect(effect, capability, subjects, action, olds)
         for term in capability.post:
             self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
@@ -735,6 +740,15 @@ class _Compiler:
         self.problem.add_action(action)
         return name, ActionInfo(capability, tuple(params), None if self.fond else outcome, oneofs if self.fond else (),
                                 step.node if step else None, step.requirement.path if step else None)
+
+    def _nominal(self, one_of):
+        """The outcome a sequential plan assumes: the first (the outcomes are in idShort order) that leaves no value the
+        product's goal rejects (D49 (4): a Failed inspection is not planned for, though it sorts first)."""
+        from modplan.execution import model as m
+        rejected = {(t.property, t.operand.value) for t in self._rejected}
+        return next((o for o in one_of.outcomes if not any(
+            isinstance(e, m.Effect) and e.op == "assign" and isinstance(e.operand, m.Literal)
+            and (e.property, e.operand.value) in rejected for e in o.effects)), one_of.outcomes[0])
 
     def _unit_parameter(self, capability, subjects: dict):
         """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""
@@ -754,7 +768,7 @@ class _Compiler:
 
     def compile(self, capabilities: list, goal) -> Compiled:
         self._goal = goal
-        disposition = _disposition(capabilities, goal)
+        disposition = self._rejected = _disposition(capabilities, goal)
         if self.fond:
             self._find_domains(capabilities, goal)
         actions = {}
