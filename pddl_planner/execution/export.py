@@ -19,7 +19,8 @@ of a disjunctive goal (``GOAL_ACTION``) are passed through.
 Where the Process AAS has a node per step of the product (aas-model's ``process_from_product``, plan D52), the leaves are
 nested under the steps they serve (``nest``): a step's claim with its leaf, the same tail after each outcome one leaf with
 the guard on the step's exit, edges between steps lifted to their nodes; what that orders anew is in ``losses``. Without
-such nodes the graph is flat, as before.
+such nodes the graph is flat, as before. Every graph is replayed on the problem before it is written (``replay``, D52 (4)):
+every order it leaves open, every outcome, to the goal.
 
 Not yet: loops as Repeat/Until (a policy that returns to a state is refused), and open bindings (the scheduler's, step 8).
 ``tree.py`` stays for comparison until the controller runs the graph (step 7).
@@ -46,6 +47,7 @@ class Exported:
     findings: tuple = ()                                # the warnings of the reader and the bound checks
     steps: dict = field(default_factory=dict)           # leaf path -> the plan's Step
     losses: tuple = ()                                  # what nesting under the steps orders that the plan did not (D52)
+    replayed: int = 0                                   # the configurations the replay went through (D52 (4))
 
 
 def solve_plan(compiled: Compiled, engine: str = "enhsp"):
@@ -86,18 +88,29 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
     steps, before = deorder(compiled, plan)
+    ran = (compiled, steps, list(plan.actions))
     skeleton = _skeleton(process)
     if _step_nodes(compiled, skeleton):
-        return _assemble(compiled, steps, _pairs(steps, before), list(envs), process, reading, skeleton)
+        return _assemble(compiled, steps, _pairs(steps, before), list(envs), process, reading, skeleton, ran)
     graph, leaves = _graph(steps, before, list(envs), process)
-    return _publish(graph, leaves, process, reading)
+    return _publish(graph, leaves, process, reading, ran=ran)
 
 
-def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = frozenset(), losses: tuple = ()) -> Exported:
-    """Write the graph into the Process AAS, read it back and check it with the bound capabilities. ``kept``: the nodes
-    beside the EntryNode that the Process AAS has and the graph keeps (the steps' nodes)."""
+def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = frozenset(), losses: tuple = (),
+             ran: Optional[tuple] = None) -> Exported:
+    """Replay the graph on the problem (``ran``: the compiled problem, the plan's steps and their action instances; D52
+    (4)), write it into the Process AAS, read it back and check it with the bound capabilities. ``kept``: the nodes beside
+    the EntryNode that the Process AAS has and the graph keeps (the steps' nodes)."""
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
+    from .problem import FOND
+    from .replay import replay
+    replayed = 0
+    if ran is not None:
+        compiled, steps, instances = ran
+        by_step = {id(step): a for step, a in zip(steps, instances)}
+        replayed = replay(compiled, graph, {path: by_step[id(step)] for path, step in leaves.items()},
+                          propositional=compiled.formalism == FOND)
     has = _has_structure(process, graph.submodel)
     origin = {path: (path if has and (path == graph.root or path in kept) else None) for path in graph.nodes}
     written = write_graph(graph, process, origin)
@@ -106,7 +119,7 @@ def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = froz
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
         raise Refused(f"the plan's graph breaks the rules of section 17: {', '.join(errors)}")
-    return Exported(graph, written, findings, leaves, losses)
+    return Exported(graph, written, findings, leaves, losses, replayed)
 
 
 def _has_structure(process: dict, submodel: str) -> bool:
@@ -209,15 +222,16 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
             for j in first[d]:
                 pairs.append((last[c], j, outcomes.get(label) if label is not None else None))
     pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
+    ran = (compiled, steps, instances)
     skeleton = _skeleton(process)
     if _step_nodes(compiled, skeleton):
-        return _assemble(compiled, steps, pairs, list(envs), process, reading, skeleton)
+        return _assemble(compiled, steps, pairs, list(envs), process, reading, skeleton, ran)
     names = _names(steps)
     shell, submodel, root = _structure(process)
     nodes, leaves = _leaves(steps, names, root, list(envs))
     edges = _edges(pairs, names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))
-    return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading)
+    return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading, ran=ran)
 
 
 # ── Nested under the product's steps (D52) ───────────────────────────────────
@@ -239,7 +253,7 @@ def _step_nodes(compiled: Compiled, skeleton) -> dict:
 
 
 def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,
-              skeleton) -> Exported:
+              skeleton, ran: tuple) -> Exported:
     """The plan's leaves under the steps' nodes (``nest``), written into the Process AAS."""
     from dataclasses import replace
     from modplan.execution.graph import Edge, Graph
@@ -278,7 +292,7 @@ def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dic
     losses = tuple(f"{shown(a)} before {shown(b)}: {n} pair(s) of their leaves the plan did not order"
                    for a, b, n in nesting.losses)
     graph = Graph(shell, submodel, root, nodes)
-    return _publish(graph, leaves, process, reading, frozenset(f"{root}/{n}" for n in step_nodes), losses)
+    return _publish(graph, leaves, process, reading, frozenset(f"{root}/{n}" for n in step_nodes), losses, ran)
 
 
 def _ordered(compiled: Compiled, chains: list, after: dict) -> tuple[list, set, dict, dict]:

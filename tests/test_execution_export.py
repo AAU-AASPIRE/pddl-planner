@@ -129,3 +129,34 @@ def test_a_resolved_input_that_names_no_input_is_refused(monkeypatch):
     monkeypatch.setattr(ex, "_env", lambda envs, aas: {"submodels": []})
     with pytest.raises(Refused, match="names no input"):
         ex._graph([step], set(), [], PROCESS)
+
+
+def test_the_graph_is_replayed_and_one_that_misses_an_order_or_a_guard_is_refused(line):
+    """Plan D52 (4): every order the graph leaves open and every guard, on the problem the plan solved. Without the
+    claim before Filling, Filling may run unclaimed; with the guard on the other outcome, the module is never released."""
+    from dataclasses import replace
+    from modplan.execution import read
+    from pddl_planner.execution.export import _graph, deorder, solve_plan
+    from pddl_planner.execution.problem import UNIT_KEY, Refused, compile_problem
+    from pddl_planner.execution.replay import replay
+    reading = read(merged(line))
+    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(reading, line, by_id_short(line, "Vial2mLAAS"), {(UNIT_KEY, LAB + "HeldBy"): shuttle},
+                               batch=batch)
+    plan = solve_plan(compiled)
+    steps, before = deorder(compiled, plan)
+    graph, leaves = _graph(steps, before, list(line), by_id_short(line, "Vial2mLFillingSliceAAS"))
+    by_step = {id(step): a for step, a in zip(steps, plan.actions)}
+    instances = {path: by_step[id(step)] for path, step in leaves.items()}
+    assert replay(compiled, graph, instances, propositional=False) > 0
+    root = graph.nodes[graph.root]
+
+    def changed(edges):
+        return replace(graph, nodes={**graph.nodes, graph.root: replace(root, edges=tuple(edges))})
+    unclaimed = changed(e for e in root.edges if not e.first.endswith("/Occupying_FillingModule"))
+    with pytest.raises(Refused, match="Filling"):
+        replay(compiled, unclaimed, instances, propositional=False)
+    other = changed(replace(e, outcome=LAB + "OutOfTolerance") if e.outcome else e for e in root.edges)
+    with pytest.raises(Refused, match="without the goal"):
+        replay(compiled, other, instances, propositional=False)

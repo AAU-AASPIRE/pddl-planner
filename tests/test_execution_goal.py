@@ -351,7 +351,7 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     inject_ids(process)
     compiled = _whole(whole, FOND)
     exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
-    assert exported.findings == () and exported.losses == ()
+    assert exported.findings == () and exported.losses == () and exported.replayed > 0
     graph = exported.graph
     short = lambda p: p.replace(graph.root + "/", "")
     steps = {short(p): n for p, n in graph.nodes.items() if p.rsplit("/", 1)[0] == graph.root and n.children}
