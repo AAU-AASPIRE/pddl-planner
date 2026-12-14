@@ -160,3 +160,23 @@ def test_the_graph_is_replayed_and_one_that_misses_an_order_or_a_guard_is_refuse
     other = changed(replace(e, outcome=LAB + "OutOfTolerance") if e.outcome else e for e in root.edges)
     with pytest.raises(Refused, match="without the goal"):
         replay(compiled, other, instances, propositional=False)
+
+
+def test_the_replay_reaches_a_goal_of_several_disjunctive_terms():
+    """Each term's goal action once: the first one usable must not be the only one tried."""
+    from types import SimpleNamespace
+    import unified_planning.shortcuts as up
+    from pddl_planner.execution.problem import GOAL_ACTION
+    from pddl_planner.execution.replay import _Atoms
+    problem = up.Problem("goal")
+    a, b, g0, g1 = (up.Fluent(n, up.BoolType()) for n in ("a", "b", "g0", "g1"))
+    for f, v in ((a, True), (b, True), (g0, False), (g1, False)):
+        problem.add_fluent(f, default_initial_value=v)
+    for k, (pre, eff) in enumerate(((a, g0), (b, g1))):
+        action = up.InstantaneousAction(f"{GOAL_ACTION}{k}_0")
+        action.add_precondition(pre())
+        action.add_effect(eff(), True)
+        problem.add_action(action)
+    problem.add_goal(up.And(g0(), g1()))
+    atoms = _Atoms(SimpleNamespace(problem=problem))
+    assert atoms.goal(atoms.initial())

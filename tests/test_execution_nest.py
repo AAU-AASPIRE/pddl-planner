@@ -83,3 +83,33 @@ def test_two_steps_ordered_both_ways_or_against_the_product_are_refused():
         _nest(leaves, [(0, 1, None), (1, 2, None)], nodes=("A", "B"))
     with pytest.raises(Refused, match="B before A"):
         _nest(leaves[:2], [(0, 1, None)], nodes=("A", "B"), order=[("B", "A")])
+
+
+def test_a_leaf_between_two_of_a_steps_leaves_goes_into_the_step():
+    """The shuttle released between Capture and the station's Releasing: in the EntryNode it would order the step both ways."""
+    leaves = [*CLAIMED, ("free", "Releasing", "Shuttle", None)]
+    nesting = _nest(leaves, [(0, 1, None), (1, 3, None), (3, 2, None)])
+    assert nesting.home[3] == "S" and nesting.edges[None] == set()
+
+
+def test_a_release_after_the_next_steps_leaves_the_step_for_the_entry_node():
+    """The filling module released only after the stoppering station was: as Filling's, Filling and Stoppering would be
+    ordered both ways."""
+    leaves = [("occF", "Occupying", "F", None), ("fill", "Filling", "F", "A"), ("occS", "Occupying", "S", None),
+              ("stop", "Stoppering", "S", "B"), ("relS", "Releasing", "S", None), ("relF", "Releasing", "F", None)]
+    nesting = _nest(leaves, [(0, 1, None), (1, 2, None), (2, 3, None), (3, 4, None), (4, 5, None)], nodes=("A", "B"))
+    assert nesting.home == {0: "A", 1: "A", 2: "B", 3: "B", 4: "B", 5: None}
+    assert nesting.edges[None] == {("A", "B", None, None), ("B", 5, None, None)}
+
+
+def test_a_step_with_leaves_on_different_outcomes_of_an_earlier_branch_is_refused():
+    from pddl_planner.execution.problem import Refused
+    leaves = [("fill", "Filling", "F", "A"), ("stopA", "Stoppering", "S", "B"), ("stopB", "Stoppering", "S", "B")]
+    with pytest.raises(Refused, match="different outcomes"):
+        _nest(leaves, [(0, 1, "X"), (0, 2, "Y")], nodes=("A", "B"), order=[("A", "B")])
+
+
+def test_a_step_no_leaf_carries_out_is_refused():
+    from pddl_planner.execution.problem import Refused
+    with pytest.raises(Refused, match="Capping"):
+        _nest(CLAIMED, [(0, 1, None), (1, 2, None)], nodes=("S", "Capping"))

@@ -244,12 +244,15 @@ def _skeleton(process: dict):
 
 
 def _step_nodes(compiled: Compiled, skeleton) -> dict:
-    """The EntryNode's children named after a step some action carries out: name -> Node."""
+    """The steps' nodes of a Process AAS made from the product: the EntryNode's children that refine a step, all of them,
+    once one is named after a step some action carries out (else none: the Process AAS is not the product's, and the
+    graph is flat); name -> Node. A step no action serves is then refused by ``nest``."""
     if skeleton is None:
         return {}
     served = {info.step for info in compiled.actions.values() if info.step is not None}
-    children = skeleton.nodes[skeleton.root].children
-    return {p.rsplit("/", 1)[-1]: skeleton.nodes[p] for p in children if p.rsplit("/", 1)[-1] in served}
+    children = [p for p in skeleton.nodes[skeleton.root].children if skeleton.nodes[p].refines is not None]
+    found = {p.rsplit("/", 1)[-1]: skeleton.nodes[p] for p in children}
+    return found if served & set(found) else {}
 
 
 def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,

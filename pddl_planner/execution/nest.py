@@ -47,8 +47,10 @@ def nest(compiled, steps: list, pairs: Iterable[tuple], step_nodes: Iterable[str
     edges = {(i, j, o, i if o is not None else None) for i, j, o in pairs}
     order = _closed({(i, j) for i, j, *_ in edges})
     home = _homes(compiled, steps, order, step_nodes)
+    _settle_homes(compiled, steps, order, home)
     edges, removed = _merge(steps, edges, home)
     kept = [i for i in range(len(steps)) if i not in removed]
+    _one_branch_each(steps, edges, home, kept)
     labels = _labels(edges, home)
     scoped: dict[Optional[str], set] = {None: set()}
     for i, j, o, g in edges:
@@ -105,6 +107,57 @@ def _homes(compiled, steps: list, order: set, step_nodes: set) -> dict[int, Opti
                     and not any((leaf, o) in order and (o, i) in order for o in same(OCCUPYING))]
             home[i] = held[-1][1] if held else None
     return home
+
+
+def _settle_homes(compiled, steps: list, order: set, home: dict) -> None:
+    """A claim's leaf in a step with a leaf of another step between it and the step's own leaf goes to the EntryNode (it would
+    order the two nodes both ways); a leaf of the EntryNode between two leaves of one step goes into that step (the
+    lowest node holding its neighbours). Until nothing moves; what still crosses is refused by the cycle check."""
+    fixed = {i for i, step in enumerate(steps) if compiled.actions[step.action].step is not None and home[i] is not None}
+    for _ in range(len(steps) + 1):
+        moved = False
+        for x in range(len(steps)):
+            node = home[x]
+            if x in fixed:
+                continue
+            if node is not None:
+                members = [z for z in fixed if home[z] == node]          # the step's own leaf
+                crossing = any(home[y] not in (None, node) and (((z, y) in order and (y, x) in order)
+                                                    or ((x, y) in order and (y, z) in order))
+                               for y in range(len(steps)) for z in members)
+                if crossing:
+                    home[x], moved = None, True
+            else:
+                around = {home[a] for a in range(len(steps)) if home[a] is not None and (a, x) in order} & {
+                    home[c] for c in range(len(steps)) if home[c] is not None and (x, c) in order}
+                if len(around) == 1:
+                    home[x], moved = around.pop(), True
+        if not moved:
+            return
+
+
+def _one_branch_each(steps: list, edges: set, home: dict, kept: list) -> None:
+    """Refused: a step node whose leaves are not all behind the same outcomes of a branching leaf outside it (as one node
+    it would run them all whenever one of them runs)."""
+    after: dict[int, list] = {}
+    for i, j, o, g in edges:
+        after.setdefault(i, []).append(j)
+    behind: dict[int, set] = {}
+    for i, j, o, g in edges:
+        if g is None:
+            continue
+        stack = [j]
+        while stack:
+            x = stack.pop()
+            if (g, o) not in behind.setdefault(x, set()):
+                behind[x].add((g, o))
+                stack.extend(after.get(x, ()))
+    for node in {h for h in home.values() if h is not None}:
+        members = [x for x in kept if home[x] == node]
+        for g in {g for x in members for g, _ in behind.get(x, ()) if home[g] != node}:
+            sets = {frozenset(o for g2, o in behind.get(x, ()) if g2 == g) for x in members}
+            if len(sets) > 1:
+                raise Refused(f"the step {node} has leaves on different outcomes of {_said(steps, g)}: not yet nested")
 
 
 def _signature(step) -> tuple:

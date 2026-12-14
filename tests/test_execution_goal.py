@@ -366,3 +366,25 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     assert exits == {("Filling", "Stoppering", "InTolerance", "Filling/Filling"),
                      ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
                      ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture")}
+
+
+@pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
+def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step_it_falls_in(whole):
+    """The sequential plan releases the shuttle between Capture and the inspection station's Releasing: that leaf goes
+    into Inspection (D52 (2): the lowest node holding its neighbours) instead of ordering the step both ways."""
+    from aas_model.id_injector import inject_ids
+    from aas_model.process_instances import vial_2ml_process
+    from modreg import model
+    from pddl_planner.execution.export import export, solve_plan
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    reading, line, *_ = whole
+    process = vial_2ml_process()
+    inject_ids(process)
+    compiled = _whole(whole, PDDL21_NUMERIC)
+    exported = export(compiled, solve_plan(compiled), line, reading, model.environment(process))
+    assert exported.findings == () and exported.replayed > 0
+    graph = exported.graph
+    tops = {p.rsplit("/", 1)[-1] for p in graph.nodes[graph.root].children}
+    assert {"Filling", "Stoppering", "Capping", "Inspection"} <= tops
+    order = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in graph.nodes[graph.root].edges}
+    assert {("Filling", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection")} <= order

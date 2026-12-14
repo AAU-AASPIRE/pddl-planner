@@ -126,7 +126,8 @@ class _Atoms:
         for _ in range(len(self.reaching) + 1):
             if _value(self.goal_expr, state):
                 return True
-            usable = [a for a in self.reaching if all(_value(c, state) for c in a.preconditions)]
+            usable = [a for a in self.reaching if all(_value(c, state) for c in a.preconditions)
+                      and any(e.fluent not in state for e in a.effects)]      # each term's once
             if not usable:
                 return False
             ((_, state),) = _successors(self.problem, ActionInstance(usable[0]), state)
