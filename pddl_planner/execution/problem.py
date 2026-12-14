@@ -732,8 +732,10 @@ class _Compiler:
         if step is not None or disposed is not None:
             # The product's conditions on the unit (its steps', its disposition's), not the resource's (D49 (2), (4)).
             unit = self._unit_parameter(capability, subjects)
-            for term in (*(step.before if step is not None else ()), *((disposed,) if disposed is not None else ())):
-                condition = self._condition(term, _GoalScope(self._goal), {0: unit}, action)
+            # Each read in the goal it came from: a step's Posts in the product's, the disposition in the goal planned to.
+            for term, scope in (*((t, self.product_steps.goal) for t in (step.before if step is not None else ())),
+                                *(((disposed, self._goal),) if disposed is not None else ())):
+                condition = self._condition(term, _GoalScope(scope), {0: unit}, action)
                 if condition is not None:
                     action.add_precondition(condition)
         self._within = None

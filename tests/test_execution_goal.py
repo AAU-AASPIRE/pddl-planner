@@ -200,6 +200,18 @@ def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting
         assert "fillresult" in needs and "outoftolerance" in needs and "intolerance)" not in needs
 
 
+def test_the_steps_order_with_a_batchs_own_goal_reads_their_posts_in_the_product(setting):
+    """A batch's Goal overrides the steps' (D13); the steps' Posts, their preconditions, stay the product's."""
+    from pddl_planner.execution.goal import product_steps
+    from pddl_planner.execution.problem import PDDL21_NUMERIC, compile_problem, planned_with
+    reading, line, product, initial, batch = setting
+    written = next(g for g in reading.goals if g.aas == batch)
+    compiled = compile_problem(reading, line, product, initial, formalism=PDDL21_NUMERIC, goal=written,
+                               capabilities=[c for c in reading.capabilities if planned_with(c)] + [_stoppering(setting)],
+                               steps=product_steps(reading, product, steps={"Filling", "Stoppering"}))
+    assert any(info.step == "Stoppering" for info in compiled.actions.values())
+
+
 def test_a_goal_that_classifies_nothing_rejects_no_unit(setting):
     from pddl_planner.execution.goal import product_goal
     from pddl_planner.execution.problem import PDDL21_NUMERIC
