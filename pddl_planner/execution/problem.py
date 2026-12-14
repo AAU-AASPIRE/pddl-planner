@@ -55,6 +55,7 @@ THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
 # The capability sets a line plans with; the auxiliary ones are a module's own steps, transport excepted.
 PLANNED_SETS = ("OfferedCapabilities", "ModuleControl")
 TRANSPORTING = f"{LAB}Transporting"
+REJECTING = f"{LAB}Rejecting"
 OCCUPIED_BY = f"{LAB}OccupiedBy"
 
 
@@ -648,12 +649,14 @@ class _Compiler:
             self.steps[prop] = step
 
     # Actions
-    def _action(self, capability, step=None, several: bool = False) -> tuple[str, ActionInfo]:
+    def _action(self, capability, step=None, several: bool = False, disposed=None, suffix: str = "") -> tuple[str, ActionInfo]:
         """The action of `capability`; given the product's `step` it carries out, the action for that step (named after it
-        where the capability carries out `several`)."""
+        where the capability carries out `several`); given the classification term `disposed` (Rejecting, plan D49 (4)), the
+        action that rejects a unit so classified (named after its value by `suffix` where there are several)."""
         from modplan.execution import model as m
         up = self.up
-        name = _name(f"{_local(capability.aas)}_{capability.path.split('/')[-1]}" + (f"_for_{step.node}" if several else ""))
+        name = _name(f"{_local(capability.aas)}_{capability.path.split('/')[-1]}" + (f"_for_{step.node}" if several else "")
+                     + suffix)
         self._within = step.requirement.path if step else None
         params, subjects = [], {}
         for i, s in enumerate(capability.subjects):
@@ -721,10 +724,11 @@ class _Compiler:
                     self._effect(effect, capability, subjects, action, olds)
         for term in capability.post:
             self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
-        if step is not None:
+        if step is not None or disposed is not None:
+            # The product's conditions on the unit (its steps', its disposition's), not the resource's (D49 (2), (4)).
             unit = self._unit_parameter(capability, subjects)
-            for term in step.before:
-                condition = self._condition(term, _GoalScope(self.product_steps.goal), {0: unit}, action)
+            for term in (*(step.before if step is not None else ()), *((disposed,) if disposed is not None else ())):
+                condition = self._condition(term, _GoalScope(self._goal), {0: unit}, action)
                 if condition is not None:
                     action.add_precondition(condition)
         self._within = None
@@ -749,10 +753,21 @@ class _Compiler:
         return subjects[found[0]]
 
     def compile(self, capabilities: list, goal) -> Compiled:
+        self._goal = goal
+        disposition = _disposition(capabilities, goal)
         if self.fond:
             self._find_domains(capabilities, goal)
         actions = {}
         for c in capabilities:
+            if c.meaning == REJECTING:
+                # Rejecting states only physics; the product says which unit it takes: one classified at a value other
+                # than the conforming one its goal asks for (D49 (4); rework, when a product allows it, narrows this).
+                # None classified, no unit is to be rejected, and there is no action.
+                for term in disposition:
+                    name, info = self._action(c, disposed=term, suffix=(
+                        f"_if_{_local(term.operand.value)}" if len(disposition) > 1 else ""))
+                    actions[name] = info
+                continue
             serving = self.product_steps.serving(c.meaning) if self.product_steps else []
             for step in serving or [None]:
                 name, info = self._action(c, step, len(serving) > 1)
@@ -862,6 +877,42 @@ def _flat(terms):
 
 class _RunTime(Exception):
     """An operand known only once the call has answered."""
+
+
+def _disposition(capabilities, goal) -> list:
+    """The conditions under which a unit is to be rejected (plan D49 (4)): for each classification the goal asks to be at its
+    conforming value (``FillResult = InTolerance``), the unit at each other value a capability can leave it with
+    (``FillResult = OutOfTolerance``), as conditions on the goal's unit."""
+    from modplan.execution import model as m
+    from aas_model.required_posts import CLASSIFICATIONS
+
+    def terms(term):
+        if isinstance(term, (m.And, m.Or)):
+            for t in term.terms:
+                yield from terms(t)
+        elif isinstance(term, m.OneOf):
+            for o in term.outcomes:
+                for t in o.effects:
+                    yield from terms(t)
+        elif isinstance(term, m.When):
+            for t in term.then:
+                yield from terms(t)
+        else:
+            yield term
+
+    asked = {}
+    for term in (t for c in goal.condition for t in terms(c)):
+        if (isinstance(term, m.Condition) and term.op == "eq" and term.property in CLASSIFICATIONS
+                and isinstance(term.operand, m.Literal) and term.operand.value == CLASSIFICATIONS[term.property][2]):
+            asked.setdefault(term.property, term)
+    found = []
+    for prop, term in asked.items():
+        values = sorted({e.operand.value for c in capabilities for t in [*c.start, *c.end] for e in terms(t)
+                         if isinstance(e, m.Effect) and e.op == "assign" and e.property == prop
+                         and isinstance(e.operand, m.Literal) and e.operand.value != term.operand.value})
+        for value in values:
+            found.append(m.Condition(f"{term.path}#not", term.fluent, "eq", m.Literal(term.operand.type, value, term.operand.xsd)))
+    return found
 
 
 class _GoalScope:

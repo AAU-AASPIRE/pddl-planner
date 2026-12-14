@@ -190,6 +190,24 @@ def test_a_unit_out_of_tolerance_is_never_stoppered(setting):
     assert {"Filling", "Stoppering", "Scrap"} <= used
 
 
+def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
+    """The station's Scrap states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
+    other than InTolerance, of those the line can leave it with."""
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    for compiled in (_compiled(setting, None, PDDL21_NUMERIC), _with_steps(setting, {"Filling"}, PDDL21_NUMERIC)):
+        (scrap,) = [a for a in compiled.problem.actions if a.name.endswith("_Scrap")]
+        needs = " ".join(str(p) for p in scrap.preconditions).lower()
+        assert "fillresult" in needs and "outoftolerance" in needs and "intolerance)" not in needs
+
+
+def test_a_goal_that_classifies_nothing_rejects_no_unit(setting):
+    from pddl_planner.execution.goal import product_goal
+    from pddl_planner.execution.problem import PDDL21_NUMERIC
+    reading, _, product, _, _ = setting
+    compiled = _compiled(setting, product_goal(reading, product, steps={"Capping"}), PDDL21_NUMERIC)
+    assert not [a for a in compiled.problem.actions if "Scrap" in a.name]
+
+
 def test_a_step_that_changes_nothing_after_the_steps_before_it_is_refused(setting):
     """The same Filling twice into one vial: the second leaves what the first left (D49 (3): another part or value)."""
     import copy
