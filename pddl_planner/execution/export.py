@@ -93,11 +93,11 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     if _step_nodes(compiled, skeleton):
         return _assemble(compiled, steps, _pairs(steps, before), list(envs), process, reading, skeleton, ran)
     graph, leaves = _graph(steps, before, list(envs), process)
-    return _publish(graph, leaves, process, reading, ran=ran)
+    return _publish(graph, leaves, process, reading, ran=ran, envs=list(envs))
 
 
 def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = frozenset(), losses: tuple = (),
-             ran: Optional[tuple] = None) -> Exported:
+             ran: Optional[tuple] = None, envs: Optional[list] = None) -> Exported:
     """Replay the graph on the problem (``ran``: the compiled problem, the plan's steps and their action instances; D52
     (4)), write it into the Process AAS, read it back and check it with the bound capabilities. ``kept``: the nodes beside
     the EntryNode that the Process AAS has and the graph keeps (the steps' nodes)."""
@@ -115,7 +115,7 @@ def _publish(graph, leaves: dict, process: dict, reading, kept: frozenset = froz
     origin = {path: (path if has and (path == graph.root or path in kept) else None) for path in graph.nodes}
     written = write_graph(graph, process, origin)
     again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
-    findings = tuple(sorted({*again.findings, *check_bound(graph, reading)}, key=lambda f: (f.path, f.code)))
+    findings = tuple(sorted({*again.findings, *check_bound(graph, reading, envs)}, key=lambda f: (f.path, f.code)))
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
         raise Refused(f"the plan's graph breaks the rules of section 17: {', '.join(errors)}")
@@ -130,10 +130,11 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
     from modplan.execution.graph import Graph, Node
     shell, submodel, root = _structure(process)
     names = _names(steps)
-    nodes, leaves = _leaves(steps, names, root, envs)
+    roles = _Roles(envs)
+    nodes, leaves = _leaves(steps, names, root, envs, roles=roles)
     edges = _edges(_pairs(steps, before), names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
-    return Graph(shell, submodel, root, nodes), leaves
+    return Graph(shell, submodel, root, nodes, roles=roles.all()), leaves
 
 
 def _pairs(steps: list[Step], before: set) -> list[tuple]:
@@ -175,18 +176,68 @@ def _names(steps: list[Step], reserved: frozenset = frozenset(), only=None) -> d
     return names
 
 
-def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict], parent=None) -> tuple[dict, dict]:
-    """A leaf per named step, under ``root`` or the node ``parent`` gives (step index -> its path)."""
+def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict], parent=None,
+            roles: Optional["_Roles"] = None) -> tuple[dict, dict]:
+    """A leaf per named step, under ``root`` or the node ``parent`` gives (step index -> its path), bound to the role of
+    the instance the plan chose (``roles`` collects them, D53)."""
     from modplan.execution.graph import Binding, Node
+    roles = roles if roles is not None else _Roles(envs)
     nodes, leaves = {}, {}
     for i in names:
         step = steps[i]
         path = f"{parent(i) if parent else root}/{names[i]}"
         leaves[path] = step
         nodes[path] = Node(path, capability=step.capability.meaning,
-                           binding=Binding(resource=step.capability.aas, subjects=_subjects(step, envs),
-                                           inputs=_inputs(step, envs)))
+                           binding=Binding(roles.of(step.capability.aas), _subjects(step, envs, roles),
+                                           _inputs(step, envs)))
     return nodes, leaves
+
+
+class _Roles:
+    """The roles of the plan's instances (D53 (4)): one per instance, by the type it is derived from (or restricted to it
+    where it names none), named after the instance without its number; roles of one type distinct from each other, as
+    the plan chose other instances for them."""
+
+    def __init__(self, envs: list[dict]):
+        self.envs, self.named, self.of_aas = envs, {}, {}
+
+    def of(self, aas: str) -> str:
+        if aas in self.of_aas:
+            return self.of_aas[aas]
+        from modplan.execution.graph import Role
+        shell = next((s for e in self.envs for s in e.get("assetAdministrationShells", []) if s.get("id") == aas), {})
+        derived = ((shell.get("derivedFrom") or {}).get("keys") or [{}])[0].get("value")
+        short = shell.get("idShort") or aas.rstrip("/").rsplit("/", 1)[-1]
+        base = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"\d+$", "", short.removesuffix("AAS")) or "Resource")
+        base = base[:1].upper() + base[1:]
+        name, n = base, 2
+        while name in self.named:
+            name, n = f"{base}_{n}", n + 1
+        self.named[name] = Role(name, derived or None, () if derived else (aas,))
+        self.of_aas[aas] = name
+        return name
+
+    def element(self, identity: str) -> tuple[str, str]:
+        """The role of the AAS holding the element ``<submodel id>#<path>``, and its path there (``<submodel idShort>#<path>``)."""
+        held, _, path = identity.partition("#")
+        for env in self.envs:
+            submodel = next((s for s in env.get("submodels", []) if s.get("id") == held), None)
+            if submodel is None:
+                continue
+            owner = next((sh["id"] for sh in env.get("assetAdministrationShells", [])
+                          if any((r.get("keys") or [{}])[0].get("value") == held for r in sh.get("submodels") or [])), None)
+            if owner is not None:
+                return self.of(owner), f"{submodel.get('idShort')}#{path}"
+        raise Refused(f"no AAS holds the element {identity} among the line's")
+
+    def all(self) -> dict:
+        from dataclasses import replace
+        by_type: dict = {}
+        for name, role in self.named.items():
+            if role.type:
+                by_type.setdefault(role.type, []).append(name)
+        return {name: replace(role, distinct_from=tuple(sorted(n for n in by_type.get(role.type, ()) if n != name)))
+                for name, role in self.named.items()}
 
 
 def _edges(pairs, names: dict, root: str) -> list:
@@ -228,10 +279,12 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
         return _assemble(compiled, steps, pairs, list(envs), process, reading, skeleton, ran)
     names = _names(steps)
     shell, submodel, root = _structure(process)
-    nodes, leaves = _leaves(steps, names, root, list(envs))
+    roles = _Roles(list(envs))
+    nodes, leaves = _leaves(steps, names, root, list(envs), roles=roles)
     edges = _edges(pairs, names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))
-    return _publish(Graph(shell, submodel, root, nodes), leaves, process, reading, ran=ran)
+    return _publish(Graph(shell, submodel, root, nodes, roles=roles.all()), leaves, process, reading, ran=ran,
+                    envs=list(envs))
 
 
 # ── Nested under the product's steps (D52) ───────────────────────────────────
@@ -270,7 +323,8 @@ def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dic
         names.update(_names(steps, frozenset() if scope else frozenset(step_nodes),
                             {i for i in nesting.kept if nesting.home[i] == scope}))
     at = lambda i: f"{root}/{nesting.home[i]}" if nesting.home[i] else root
-    nodes, leaves = _leaves(steps, names, root, envs, parent=at)
+    roles = _Roles(envs)
+    nodes, leaves = _leaves(steps, names, root, envs, parent=at, roles=roles)
     path = lambda token: f"{root}/{token}" if isinstance(token, str) else f"{at(token)}/{names[token]}"
     shown = lambda token: token if isinstance(token, str) else names[token]
     for scope, found in nesting.edges.items():
@@ -294,8 +348,8 @@ def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dic
                                   capability=None, binding=None)
     losses = tuple(f"{shown(a)} before {shown(b)}: {n} pair(s) of their leaves the plan did not order"
                    for a, b, n in nesting.losses)
-    graph = Graph(shell, submodel, root, nodes)
-    return _publish(graph, leaves, process, reading, frozenset(f"{root}/{n}" for n in step_nodes), losses, ran)
+    graph = Graph(shell, submodel, root, nodes, roles=roles.all())
+    return _publish(graph, leaves, process, reading, frozenset(f"{root}/{n}" for n in step_nodes), losses, ran, envs)
 
 
 def _ordered(compiled: Compiled, chains: list, after: dict) -> tuple[list, set, dict, dict]:
@@ -458,15 +512,17 @@ def _closed(order: set) -> set:
         closed |= more
 
 
-def _subjects(step: Step, envs: list[dict]) -> tuple:
-    """What the step's run-time subjects are bound to, but the unit and its task: (index, reference keys)."""
+def _subjects(step: Step, envs: list[dict], roles: "_Roles") -> tuple:
+    """What the step's run-time subjects are bound to, but the unit and its task: (index, BoundSubject), an AAS as its
+    role, an element as its AAS's role and its path there (D53)."""
+    from modplan.execution.graph import BoundSubject
     from modplan.execution.model import RuntimeSubject
     found = []
     for i, subject in enumerate(step.capability.subjects):
         value = step.bound.get(i)
         if not isinstance(subject, RuntimeSubject) or value is None or value in (UNIT_KEY, TASK_KEY):
             continue
-        found.append((i, _keys(value, envs)))
+        found.append((i, BoundSubject(*roles.element(value)) if "#" in value else BoundSubject(roles.of(value))))
     return tuple(found)
 
 
@@ -487,7 +543,9 @@ def _inputs(step: Step, envs: list[dict]) -> tuple:
         submodel = next((s for s in env.get("submodels", []) if s.get("idShort") == first), None)
         if submodel is None:
             raise Refused(f"{step.capability.path}: no submodel {first} for the input {item.variable}")
-        found.append(Input(item.variable, _walk(submodel, rest), _text(resolved[item.variable], _element(submodel, rest))))
+        _walk(submodel, rest)                                   # it is there
+        from modplan.execution import id_short_path
+        found.append(Input(item.variable, f"{first}#{id_short_path(rest)}", _text(resolved[item.variable], _element(submodel, rest))))
     return tuple(found)
 
 

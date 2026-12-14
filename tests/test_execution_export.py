@@ -57,14 +57,22 @@ def test_the_order_is_the_plans_and_the_hand_over_overlaps(exported):
 
 
 def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
-    result, shuttle, _ = exported
-    leaves = {p.rsplit("/", 1)[-1]: n for p, n in result.graph.nodes.items() if n.leaf}
+    """D53: a leaf names the role of the instance the plan chose, a subject as a role (and a path in its AAS), an input
+    by the variable's path in the resource's AAS."""
+    from modplan.execution import candidates
+    result, shuttle, line = exported
+    graph = result.graph
+    leaves = {p.rsplit("/", 1)[-1]: n for p, n in graph.nodes.items() if n.leaf}
     move, fill = leaves["MoveToPosition"].binding, leaves["Filling"].binding
-    assert move.resource == shuttle == leaves["Releasing_planarTableShuttle1"].binding.resource
+    assert move.role == leaves["Releasing_planarTableShuttle1"].binding.role
+    shuttles = graph.roles[move.role]
+    assert shuttles.type.endswith("/types/PlanarShuttle") and not shuttles.only
     (index, place), = move.subjects
-    assert index == 1 and place[0][0] == "Submodel" and place[-1][1] == "Fill"         # the module's transfer point
-    assert dict(fill.subjects) == {4: (("AssetAdministrationShell", shuttle),)}         # the shuttle holding the vial
-    assert [(i.name, i.value, i.target[-1]) for i in fill.inputs] == [("NestPosition", "70.0", ("Property", "NestPosition"))]
+    assert index == 1 and place.role == fill.role and place.path == "Variables#Measurements.Coordinates.Fill"     # the module's transfer point
+    assert dict(fill.subjects)[4].role == move.role and dict(fill.subjects)[4].path is None    # the shuttle holding the vial
+    assert [(i.name, i.value, i.variable.rsplit(".", 1)[-1]) for i in fill.inputs] == [("NestPosition", "70.0", "NestPosition")]
+    from modplan.execution import read
+    assert shuttle in candidates(graph, move.role, line, read(merged(line)))
 
 
 def test_the_process_aas_holds_the_graph_and_reads_back_the_same(exported):
