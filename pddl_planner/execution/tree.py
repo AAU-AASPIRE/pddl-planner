@@ -7,16 +7,18 @@ values and what the snapshot gave of it, such as the shuttle holding it). Then p
 
     Predicate   Pre, one ASK
     Update      Start effects (asserted variables); AwaitQuery for observed or derived ones
-    Skill       the capability, its subjects, the Call's hash, what the planner resolved; under a ReactiveSequence with
-                the Invariant's ASK, which the tree polls while the call runs
-    Switch      on the outcome (a OneOf): per outcome an Update with its End effects and the awaits; an outcome the plan
-                did not choose writes its effects and fails the unit (replanning is later); without a OneOf, the Update
+    Skill       the capability, its subjects, the Call's hash, what the planner resolved, and the End effects of each
+                outcome with their awaits (`outcomes`), which the call writes itself, so that a halt after the call is
+                sent cannot lose what the device did (plan 4.14 step 7 (c)); under a ReactiveSequence with the
+                Invariant's ASK, which the tree polls while the call runs
+    Switch      on the outcome (a OneOf): the plan's outcome goes on; another, its effects written by the call, fails
+                the unit (replanning is later)
     Predicate   Post
 
 An effect on an observed or derived variable is not written (4.1): the tree waits until the store shows it (a derived
 Location: the carrier's projected position within the place kind's `lab:placeTolerance` of the place's, D36). A value
-only the call gives (an output: Filling's `FillWeight := Weight`) is written after the call from the blackboard, where
-the Skill puts its answer (`results="aNN_"`: `aNN_Weight`, `aNN_invocation`). Before the call there is none:
+only the call gives (an output: Filling's `FillWeight := Weight`) is written by the call from its answer, bound as the
+Skill's results (`results="aNN_"`: `{aNN_Weight}`, `{aNN_invocation}`). Before the call there is none:
 such an effect, or a `measured` one, is in `Tree.unwritten`.
 
 Every asserted value is written with its provenance record (aas-model's execution model, section 13): in
@@ -330,6 +332,21 @@ class _TreeCompiler:
         for query in awaits:
             parent.append(self.node("AwaitQuery", scope, name=f"{label} shown", query=query))
 
+    def ending(self, terms, step: Step, results: str) -> dict:
+        """An outcome's End effects for the call to write (bt-controller's Skill `outcomes`): its update, the ASKs it
+        awaits, and their bindings, the answer's outputs among them (`{aNN_Weight}`). Written by the call, so that a
+        halt after the call is sent cannot lose what the device did."""
+        scope = _Scope(self, step, results)
+        update, awaits = self.effects(terms, scope)
+        found: dict = {}
+        if update:
+            found["update"] = update
+        if awaits:
+            found["awaits"] = awaits
+        if scope.used:
+            found["bindings"] = scope.bindings()
+        return found
+
     def skill(self, step: Step, name: str, results: str) -> ET.Element:
         from modplan.execution import model as m
         capability = step.capability
@@ -362,6 +379,11 @@ class _TreeCompiler:
             self.apply(seq, capability.start, step, "Start")
         results = f"a{index:02d}_"
         node = self.skill(step, f"{step.action} call", results)
+        end = [t for t in capability.end if not isinstance(t, m.OneOf)]
+        oneof = next((t for t in capability.end if isinstance(t, m.OneOf)), None)
+        endings = ({"": self.ending(end, step, results)} if oneof is None else
+                   {o.id: self.ending([*end, *o.effects], step, results) for o in oneof.outcomes})
+        node.set("outcomes", json.dumps(endings, separators=(",", ":")))
         claimed = self.claimed(step)
         if claimed is not None:
             node = self.claim(node, step, claimed)
@@ -375,18 +397,15 @@ class _TreeCompiler:
                 node = None
         if node is not None:
             seq.append(node)
-        end = [t for t in capability.end if not isinstance(t, m.OneOf)]
-        oneof = next((t for t in capability.end if isinstance(t, m.OneOf)), None)
-        if oneof is None:
-            self.apply(seq, end, step, "End", results)
-        else:
+        if oneof is not None:
+            # the call has written its outcome's End effects; the tree only follows the plan's outcome
             cases = {f"case_{i + 1}": o.id for i, o in enumerate(oneof.outcomes)}
             switch = ET.SubElement(seq, f"Switch{len(oneof.outcomes)}", {"variable": "{outcome}", **cases})
             for o in oneof.outcomes:
-                branch = ET.SubElement(switch, "Sequence", {"name": o.id})
-                self.apply(branch, [*end, *o.effects], step, f"End {o.id}", results)
                 if step.outcome is None or o.id != step.outcome.id:
-                    ET.SubElement(branch, "AlwaysFailure", {"name": f"{o.id}: not planned, replan"})
+                    ET.SubElement(switch, "AlwaysFailure", {"name": f"{o.id}: not planned, replan"})
+                else:
+                    ET.SubElement(switch, "AlwaysSuccess", {"name": f"{o.id}: planned"})
             ET.SubElement(switch, "AlwaysFailure", {"name": "an outcome the capability does not declare"})
         if capability.post:
             scope = _Scope(self, step)

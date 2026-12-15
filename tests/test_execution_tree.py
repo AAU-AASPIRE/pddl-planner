@@ -66,13 +66,18 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
     # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
     move = next(a for a in actions if a.get("name").endswith("_MoveToPosition"))
-    assert [c.tag for c in move] == ["Predicate", "ReactiveSequence", "AwaitQuery"] and "placeTolerance" in move.find("AwaitQuery").get("query")
+    assert [c.tag for c in move] == ["Predicate", "ReactiveSequence"]
+    assert "placeTolerance" in json.loads(move.find("ReactiveSequence/Skill").get("outcomes"))[""]["awaits"][0]
     assert move.find("ReactiveSequence/Skill") is not None                   # the shuttle is occupied while it moves (D45)
-    # The weight the call answers is written after it, from what the Skill put on the blackboard.
+    # The weight the call answers is written by the call itself, with each outcome's End effects (step 7 (c)): a halt
+    # after the call is sent cannot lose it. The Switch only follows the plan's outcome.
     assert node.get("results") == f"a{n}_" and t.unwritten == []
-    update = fill.find("Switch2/Sequence/Update")
-    assert "$out_weight" in update.get("update") and f"out_weight={{a{n}_Weight}}" in update.get("bindings")
-    assert f"invocation={{a{n}_invocation}}" in update.get("bindings")
+    endings = json.loads(node.get("outcomes"))
+    assert set(endings) == {"InTolerance", "OutOfTolerance"}
+    ending = endings["InTolerance"]
+    assert "$out_weight" in ending["update"] and f"out_weight={{a{n}_Weight}}" in ending["bindings"]
+    assert f"invocation={{a{n}_invocation}}" in ending["bindings"]
+    assert [c.tag for c in switch] == ["AlwaysSuccess", "AlwaysFailure", "AlwaysFailure"]
 
 
 def _script(text: str):
@@ -164,6 +169,18 @@ class _Run:
                 self.blackboard.update({prefix + k: v for k, v in self.outputs.items()})
                 self.blackboard[prefix + "invocation"] = f"urn:uuid:call-{self.calls}"
             self.log.append((node.get("name"), True))
+            # the call writes its outcome's End effects and awaits the observed ones (bt-controller's runCall)
+            endings = json.loads(node.get("outcomes") or "{}")
+            ending = endings.get(self.outcome, endings.get("", {}))
+            if ending.get("update"):
+                self.store.update(_bind(ending["update"], ending.get("bindings"), self.blackboard))
+            for query in ending.get("awaits", []):
+                if not self.store.query(_bind(query, ending.get("bindings"), self.blackboard)).askAnswer:
+                    self.log.append((node.get("name") + ": End shown", False))
+                    return False
+            self.blackboard["outcome"] = self.outcome
+            return True
+        if tag == "AlwaysSuccess":
             return True
         if tag == "AlwaysFailure":
             return False
@@ -244,7 +261,8 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     state.set((rdflib.URIRef(shuttle), rdflib.URIRef(LAB + "AbsoluteX"), rdflib.Literal(200.0)))
     run = _Run(store, arrives=False)                                        # it does not get to the fill point
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    assert run.log[-1] == (f"{_step(t, 'planarTableShuttle1AAS_MoveToPosition')} End shown", False)
+    move = _step(t, 'planarTableShuttle1AAS_MoveToPosition')
+    assert run.log[-1] == (f"{move} planarTableShuttle1AAS_MoveToPosition call: End shown", False)
 
 
 def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, store):
