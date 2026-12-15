@@ -3,17 +3,17 @@ IRI is the blackboard's `unit`. Every condition and effect is compiled to SPARQL
 (`https://smartproductionlab.aau.dk/state`), naming its subjects `$name`, bound by the node's `bindings`.
 
 The unit is admitted first: an `Update` writes the values the plan started the unit from (its type's Knowledge initial
-values and what the snapshot gave of it, such as the shuttle holding it). Then per action of the plan:
+values and what the snapshot gave of it, such as the shuttle holding it). Then per action of the plan one of
+bt-controller's leaf templates (plan 4.14 step 7 (c)), a SubTree with `_autoremap`:
 
-    Predicate   Pre, one ASK
-    Update      Start effects (asserted variables); AwaitQuery for observed or derived ones
-    Skill       the capability, its subjects, the Call's hash, what the planner resolved, and the End effects of each
-                outcome with their awaits (`outcomes`), which the call writes itself, so that a halt after the call is
-                sent cannot lose what the device did (plan 4.14 step 7 (c)); under a ReactiveSequence with the
-                Invariant's ASK, which the tree polls while the call runs
-    Switch      on the outcome (a OneOf): the plan's outcome goes on; another, its effects written by the call, fails
-                the unit (replanning is later)
-    Predicate   Post
+    Leaf        Pre (`pre`, one ASK); the Start effects (`start`, asserted variables; `start_awaits`, observed or
+                derived ones); the Skill (the capability, its subjects, the Call's hash, what the planner resolved, and
+                the End effects of each outcome with their awaits, `outcomes`, which the call writes itself, so that a
+                halt after the call is sent cannot lose what the device did) while the Invariant holds (`invariant`,
+                polled while the call runs); the outcome the plan assumed (`planned`: another, its effects written by
+                the call, fails the unit; replanning is later); Post (`post`)
+    OccupyLeaf  the same for a step that occupies a resource for the task (`occupies`): the call made once the store
+                shows the resource free of other tasks, and again while the resource refuses it (`NotPermitted`)
 
 An effect on an observed or derived variable is not written (4.1): the tree waits until the store shows it (a derived
 Location: the carrier's projected position within the place kind's `lab:placeTolerance` of the place's, D36). A value
@@ -49,7 +49,6 @@ LOCATION, ABSOLUTE_X, ABSOLUTE_Y, PLACE_TOLERANCE = (f"{LAB}{n}" for n in ("Loca
 COMPARISONS = {"eq": "=", "neq": "!=", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}
 OCCUPIED_BY = f"{LAB}OccupiedBy"
 SERVES = f"{LAB}Serves"                          # task -> the unit it makes (D50)
-REFUSED = "NotPermitted"       # the error a resource answers a claim with while another unit holds it (open question 24)
 CLAIM_WAIT_MS = 900_000        # how long a unit waits for a resource another unit holds: a skill's longest run (PT15M)
 CLAIM_RETRY_MS = 200           # the pause before a refused claim is made again
 
@@ -324,14 +323,6 @@ class _TreeCompiler:
             attrib["bindings"] = scope.bindings()
         return ET.Element(tag, {k: v for k, v in attrib.items() if v is not None})
 
-    def apply(self, parent: ET.Element, terms, step: Step, label: str, results: Optional[str] = None) -> None:
-        scope = _Scope(self, step, results)
-        update, awaits = self.effects(terms, scope)
-        if update:
-            parent.append(self.node("Update", scope, name=label, update=update))
-        for query in awaits:
-            parent.append(self.node("AwaitQuery", scope, name=f"{label} shown", query=query))
-
     def ending(self, terms, step: Step, results: str) -> dict:
         """An outcome's End effects for the call to write (bt-controller's Skill `outcomes`): its update, the ASKs it
         awaits, and their bindings, the answer's outputs among them (`{aNN_Weight}`). Written by the call, so that a
@@ -371,60 +362,59 @@ class _TreeCompiler:
         return node
 
     def action(self, step: Step, index: int) -> ET.Element:
+        """The step as one of bt-controller's leaf templates (plan 4.14 step 7 (c)): `Leaf`, or `OccupyLeaf` for a step
+        that occupies a resource for the task. Every port is given, "" where the step has nothing (an empty condition
+        holds, empty effects write nothing): BehaviorTree.CPP 4.11.2 does not apply an empty default under `_autoremap`."""
         from modplan.execution import model as m
         capability = step.capability
         label = f"{index:02d} {step.action}"
-        seq = ET.Element("Sequence", {"name": label})
-        scope = _Scope(self, step)
-        pre = self.ask(capability.pre, scope)
-        if pre:
-            seq.append(self.node("Predicate", scope, name="Pre", query=pre, check="Pre"))
+        used: dict[str, str] = {}
+
+        def check(terms) -> str:
+            if not terms:
+                return ""
+            scope = _Scope(self, step)
+            query = self.ask(terms, scope)
+            merge(scope)
+            return query or ""
+
+        def merge(scope: _Scope) -> None:
+            for name, value in scope.used.items():
+                if used.setdefault(name, value) != value:
+                    raise Refused(f"{capability.path}: ${name} bound to {used[name]} and {value}")
+
+        pre = check(capability.pre)
+        start, start_awaits = "", []
         if capability.start:
-            self.apply(seq, capability.start, step, "Start")
+            scope = _Scope(self, step)
+            update, start_awaits = self.effects(capability.start, scope)
+            start = update or ""
+            merge(scope)
+        invariant, post = check(capability.invariant), check(capability.post)
         results = f"a{index:02d}_"
-        node = self.skill(step, f"{step.action} call", results)
+        skill_node = self.skill(step, f"{step.action} call", results)
         end = [t for t in capability.end if not isinstance(t, m.OneOf)]
         oneof = next((t for t in capability.end if isinstance(t, m.OneOf)), None)
-        endings = ({"": self.ending(end, step, results)} if oneof is None else
-                   {o.id: self.ending([*end, *o.effects], step, results) for o in oneof.outcomes})
-        node.set("outcomes", json.dumps(endings, separators=(",", ":")))
+        endings = ([{"outcome": "", **self.ending(end, step, results)}] if oneof is None else
+                   [{"outcome": o.id, **self.ending([*end, *o.effects], step, results)} for o in oneof.outcomes])
+        given = json.loads(skill_node.get("parameters") or "{}")
+        planned = "" if oneof is None else (step.outcome.id if step.outcome is not None else "")
+        attrib = {
+            "ID": "Leaf", "_autoremap": "true", "name": label, "node": label, "resource": capability.aas, "role": "",
+            "bindings": ";".join(f"{k}={v}" for k, v in sorted(used.items())),
+            "pre": pre, "start": start, "start_awaits": json.dumps(start_awaits) if start_awaits else "",
+            "invariant": invariant, "post": post,
+            "capability": skill_node.get("capability"), "subjects": skill_node.get("subjects"),
+            "call": skill_node.get("call") or "",
+            "parameters": json.dumps([{"name": k, "value": v} for k, v in given.items()]) if given else "",
+            "results": results, "outcomes": json.dumps(endings, separators=(",", ":")), "planned": planned,
+        }
         claimed = self.claimed(step)
         if claimed is not None:
-            node = self.claim(node, step, claimed)
-        if capability.invariant:
-            scope = _Scope(self, step)
-            invariant = self.ask(capability.invariant, scope)
-            if invariant:
-                watch = ET.SubElement(seq, "ReactiveSequence", {"name": "While the call runs"})
-                watch.append(self.node("Predicate", scope, name="Invariant", query=invariant, check="Invariant"))
-                watch.append(node)
-                node = None
-        if node is not None:
-            seq.append(node)
-        if oneof is not None:
-            # the call has written its outcome's End effects; the tree only follows the plan's outcome
-            cases = {f"case_{i + 1}": o.id for i, o in enumerate(oneof.outcomes)}
-            switch = ET.SubElement(seq, f"Switch{len(oneof.outcomes)}", {"variable": "{outcome}", **cases})
-            for o in oneof.outcomes:
-                if step.outcome is None or o.id != step.outcome.id:
-                    ET.SubElement(switch, "AlwaysFailure", {"name": f"{o.id}: not planned, replan"})
-                else:
-                    ET.SubElement(switch, "AlwaysSuccess", {"name": f"{o.id}: planned"})
-            ET.SubElement(switch, "AlwaysFailure", {"name": "an outcome the capability does not declare"})
-        if capability.post:
-            scope = _Scope(self, step)
-            post = self.ask(capability.post, scope)
-            if post:
-                seq.append(self.node("Predicate", scope, name="Post", query=post, check="Post"))
-        for node in seq.iter():                         # BT.CPP keys a node by its tree and name, not its parents: the
-            if node is not seq and node.get("name"):    # step's number keeps the Pre, End shown, ... of each step apart
-                node.set("name", f"{index:02d} {node.get('name')}")
-        # the step as one span of the unit's trace (bt-controller's Step, plan D48): its node, capability and resource
-        traced = ET.Element("Step", {"name": f"{label} step", "node": label,
-                                     "capability": capability.path.rstrip("/").split("/")[-1],
-                                     "resource": capability.aas})
-        traced.append(seq)
-        return traced
+            # the resource occupied for the task: made once the store shows it free of other tasks, again while refused
+            attrib.update({"ID": "OccupyLeaf", "occupies": step.bound[claimed], "wait_ms": str(CLAIM_WAIT_MS),
+                           "retry_ms": str(CLAIM_RETRY_MS)})
+        return ET.Element("SubTree", attrib)
 
     def claimed(self, step: Step) -> Optional[int]:
         """The subject a capability claims for the unit's task: its End makes the subject `OccupiedBy` the task (D50),
@@ -437,37 +427,6 @@ class _TreeCompiler:
                     and self.kind(step.bound.get(term.subject.index), OCCUPIED_BY) == "observed"):
                 return term.subject.index
         return None
-
-    def claim(self, call: ET.Element, step: Step, subject: int) -> ET.Element:
-        """The call of a claiming step, made once no other unit holds the resource; called again when the resource
-        refuses it (`NotPermitted`: another unit took it first), any other failure fails the unit (open question 24)."""
-        scope = _Scope(self, step)
-        r, u = scope.var(subject), scope.var(self.task_subject(step))
-        free = (f"ASK {{ FILTER NOT EXISTS {{ GRAPH <{STATE}> {{ {r} <{OCCUPIED_BY}> ?other }} "
-                f"FILTER(?other != {u}) }} }}")
-        seq = ET.Element("Sequence", {"name": "Claim"})
-        ET.SubElement(seq, "Script", {"name": "Claim begins", "code": "claim_failed:=false"})
-        retry = ET.SubElement(seq, "RetryUntilSuccessful", {"name": "Until the resource takes the unit",
-                                                             "num_attempts": "-1"})
-        attempt = ET.SubElement(retry, "Fallback", {"name": "Claim attempt"})
-        call_seq = ET.SubElement(attempt, "Sequence", {"name": "Claim when free"})
-        ET.SubElement(call_seq, "Script", {"name": "Claim clears the error", "code": "error:=''"})
-        call_seq.append(self.node("AwaitQuery", scope, name="Free of other units", query=free,
-                                  timeout_ms=str(CLAIM_WAIT_MS), phase="cond-wait", check="Pre"))
-        call_seq.append(call)
-        failed = ET.SubElement(attempt, "Sequence", {"name": "Claim failed otherwise"})
-        ET.SubElement(failed, "ScriptCondition", {"name": "Not a refusal", "code": f"error != '{REFUSED}'"})
-        ET.SubElement(failed, "Script", {"name": "Claim gives up", "code": "claim_failed:=true"})
-        # Refused: the store does not show the other unit's claim yet (the DMP projects it a moment later); again soon
-        pause = ET.SubElement(attempt, "Sequence", {"name": "Claim refused"})
-        ET.SubElement(pause, "Sleep", {"name": "Claim pauses", "msec": str(CLAIM_RETRY_MS)})
-        ET.SubElement(pause, "AlwaysFailure", {"name": "Claim again"})
-        ET.SubElement(seq, "ScriptCondition", {"name": "Claimed", "code": "claim_failed == false"})
-        return seq
-
-    @staticmethod
-    def task_subject(step: Step) -> int:
-        return next(i for i, v in step.bound.items() if v == TASK_KEY)
 
     def admit(self) -> ET.Element:
         """The unit's initial values, and the task that makes it (D50): `Serves(task) = unit`, so that whoever reads the

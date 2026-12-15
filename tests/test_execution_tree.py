@@ -32,55 +32,51 @@ def planned(line):
 
 def _step(t, action: str) -> str:
     """The number of the tree's step for an action (`FillingModuleAAS_Filling`): the planner's order decides it."""
-    return next(a.get("name")[:2] for a in t.xml.find("BehaviorTree/Sequence").findall("Step/Sequence")
+    return next(a.get("name")[:2] for a in t.xml.find("BehaviorTree/Sequence").findall("SubTree")
                 if a.get("name")[3:] == action)
 
 
-def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
+def test_one_leaf_template_per_action_with_the_skill_the_controller_checks(planned):
     from pddl_planner.execution.skill import _element, call_hash
     t, shuttle, line = planned
     pinned = call_hash(_element(by_id_short(line, "FillingModuleAAS"),
                                 "CapabilityDescription/OfferedCapabilities/Filling/CapabilityRelations/Call"))
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
-    actions = unit.findall("Step/Sequence")
-    # each step is one span of the unit's trace (bt-controller's Step, D48): its node, capability and resource
-    steps = unit.findall("Step")
-    assert len(steps) == len(actions) and all(s.get("node") == a.get("name") for s, a in zip(steps, actions))
+    # each step is one of bt-controller's leaf templates (step 7 (c)), its Step a span of the unit's trace (D48)
+    actions = unit.findall("SubTree")
+    assert all(a.get("_autoremap") == "true" and a.get("node") == a.get("name") for a in actions)
     assert sorted(a.get("name")[3:] for a in actions) == sorted([
         "planarTableShuttle1AAS_Occupying", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Occupying",
         "FillingModuleAAS_Filling", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Releasing", "UnloadingStationAAS_Occupying",
         "UnloadingStationAAS_Unloading", "UnloadingStationAAS_Releasing", "planarTableShuttle1AAS_Releasing"])
+    # every port given, "" where the step has nothing (BT.CPP 4.11.2 applies no empty default under _autoremap)
+    ports = {"node", "resource", "role", "bindings", "pre", "start", "start_awaits", "invariant", "post", "capability",
+             "subjects", "call", "parameters", "results", "outcomes", "planned"}
+    assert all(ports <= set(a.keys()) for a in actions)
     n = _step(t, "FillingModuleAAS_Filling")
     fill = next(a for a in actions if a.get("name").startswith(n))
     names = [nm.get("name") for nm in unit.iter() if nm.get("name")]
-    assert len(names) == len(set(names)) and fill.find("Predicate").get("name") == f"{n} Pre"   # BT.CPP keys nodes by name
-    assert [c.tag for c in fill] == ["Predicate", "ReactiveSequence", "Switch2"]
-    fill_step = next(s for s in steps if s.get("node").startswith(n))
-    assert (fill_step.get("capability"), fill_step.get("resource").endswith("FillingModuleAAS")) == ("Filling", True)
-    assert fill.find("Predicate").get("check") == "Pre" and fill.find("ReactiveSequence/Predicate").get("check") == "Invariant"
-    node = fill.find("ReactiveSequence/Skill")
+    assert len(names) == len(set(names))                                    # BT.CPP keys nodes by name
+    assert fill.get("ID") == "Leaf" and fill.get("resource").endswith("FillingModuleAAS")
+    assert fill.get("pre").startswith("ASK") and fill.get("invariant").startswith("ASK")
     # The hash of the Call the planner checked, and where the needle goes: 100 - 30 - 35 + 5 (the rim as the product states it).
-    assert node.get("call") == pinned and json.loads(node.get("parameters")) == {"InsertPosition": 40.0}
-    subjects = json.loads(node.get("subjects"))
+    assert fill.get("call") == pinned and json.loads(fill.get("parameters")) == [{"name": "InsertPosition", "value": 40.0}]
+    subjects = json.loads(fill.get("subjects"))
     assert subjects[1] == {"key": "unit"} and subjects[4] == {"id": shuttle}
     assert subjects[2]["id"] == LAB + "FillVolume" and subjects[2]["element"][-2]["value"] == "FillVolume"
-    switch = fill.find("Switch2")
-    assert (switch.get("case_1"), switch.get("case_2")) == ("InTolerance", "OutOfTolerance")
-    # The shuttle's Location is derived: the tree waits for the store to show it, it does not write it.
+    assert fill.get("planned") == "InTolerance"
+    # The shuttle's Location is derived: the call waits for the store to show it, it does not write it.
     move = next(a for a in actions if a.get("name").endswith("_MoveToPosition"))
-    assert [c.tag for c in move] == ["Predicate", "ReactiveSequence"]
-    assert "placeTolerance" in json.loads(move.find("ReactiveSequence/Skill").get("outcomes"))[""]["awaits"][0]
-    assert move.find("ReactiveSequence/Skill") is not None                   # the shuttle is occupied while it moves (D45)
+    assert "placeTolerance" in json.loads(move.get("outcomes"))[0]["awaits"][0] and move.get("planned") == ""
     # The weight the call answers is written by the call itself, with each outcome's End effects (step 7 (c)): a halt
-    # after the call is sent cannot lose it. The Switch only follows the plan's outcome.
-    assert node.get("results") == f"a{n}_" and t.unwritten == []
-    endings = json.loads(node.get("outcomes"))
+    # after the call is sent cannot lose it.
+    assert fill.get("results") == f"a{n}_" and t.unwritten == []
+    endings = {e["outcome"]: e for e in json.loads(fill.get("outcomes"))}
     assert set(endings) == {"InTolerance", "OutOfTolerance"}
     ending = endings["InTolerance"]
     assert "$out_weight" in ending["update"] and f"out_weight={{a{n}_Weight}}" in ending["bindings"]
     assert f"invocation={{a{n}_invocation}}" in ending["bindings"]
-    assert [c.tag for c in switch] == ["AlwaysSuccess", "AlwaysFailure", "AlwaysFailure"]
 
 
 def _script(text: str):
@@ -117,8 +113,13 @@ class _Run:
         self.blackboard = {"unit": UNIT, "task": TASK}
         self.calls = 0
 
+    def leaf(self, node) -> bool:
+        return _leaf(self, node)
+
     def tick(self, node) -> bool:
         tag = node.tag
+        if tag == "SubTree":
+            return self.leaf(node)
         if tag in ("Sequence", "ReactiveSequence", "Step"):
             return all(self.tick(c) for c in node)
         if tag.startswith("Switch"):
@@ -173,21 +174,64 @@ class _Run:
                 self.blackboard[prefix + "invocation"] = f"urn:uuid:call-{self.calls}"
             self.log.append((node.get("name"), True))
             # the call writes its outcome's End effects and awaits the observed ones (bt-controller's runCall)
-            endings = json.loads(node.get("outcomes") or "{}")
-            ending = endings.get(self.outcome, endings.get("", {}))
+            endings = {e.get("outcome", ""): e for e in json.loads(node.get("outcomes") or "[]")}
+            outcome = self.outcome if self.outcome in endings else ""
+            ending = endings.get(outcome, {})
             if ending.get("update"):
                 self.store.update(_bind(ending["update"], ending.get("bindings"), self.blackboard))
             for query in ending.get("awaits", []):
                 if not self.store.query(_bind(query, ending.get("bindings"), self.blackboard)).askAnswer:
                     self.log.append((node.get("name") + ": End shown", False))
                     return False
-            self.blackboard["outcome"] = self.outcome
+            self.blackboard["outcome"] = outcome
             return True
         if tag == "AlwaysSuccess":
             return True
         if tag == "AlwaysFailure":
             return False
         raise AssertionError(tag)
+
+
+def _leaf(run: "_Run", node) -> bool:
+    """bt-controller's Leaf and OccupyLeaf templates (src/bt/templates.cpp), as the controller runs them."""
+    label, bindings = node.get("name"), node.get("bindings")
+
+    def ask(kind: str, query: str, given: str = bindings) -> bool:
+        if not query:
+            return True
+        holds = bool(run.store.query(_bind(query, given, run.blackboard)).askAnswer)
+        run.log.append((f"{label} {kind}", holds))
+        return holds
+
+    if not ask("Pre", node.get("pre")):
+        return False
+    if node.get("start"):
+        run.store.update(_bind(node.get("start"), bindings, run.blackboard))
+        run.log.append((f"{label} Start", True))
+    if not all(ask("Start shown", q) for q in json.loads(node.get("start_awaits") or "[]")):
+        return False
+    if not ask("Invariant", node.get("invariant")):
+        return False
+    import xml.etree.ElementTree as ET
+    call = ET.Element("Skill", {"name": f"{label} call", **{k: node.get(k) for k in ("subjects", "results", "outcomes")}})
+    if node.get("ID") == "OccupyLeaf":
+        free = (f"ASK {{ FILTER NOT EXISTS {{ GRAPH <{STATE}> {{ $occupied <{LAB}OccupiedBy> ?other }} "
+                f"FILTER(?other != $task) }} }}")
+        for _ in range(5):
+            run.blackboard["error"] = ""
+            if ask("Free of other tasks", free, f"occupied={node.get('occupies')};task={{task}}") and run.tick(call):
+                break
+            if run.blackboard["error"] != "NotPermitted":
+                run.log.append((f"{label} Claimed", False))
+                return False
+        else:
+            return False
+    elif not run.tick(call):
+        return False
+    if run.blackboard.get("outcome", "") != node.get("planned"):
+        run.log.append((f"{label} Planned outcome", False))
+        return False
+    return ask("Post", node.get("post"))
 
 
 @pytest.fixture
@@ -270,20 +314,18 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
 
 def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, store):
     """Several units run at once, each planned as if alone: the shuttle refuses the claim while another unit has it
-    (NotPermitted, open question 24), and the tree waits until it is free and claims it again."""
-    t, *_ = planned
+    (NotPermitted, open question 24), and the tree waits until it is free and claims it again (OccupyLeaf)."""
+    t, shuttle, _ = planned
     s = _step(t, "planarTableShuttle1AAS_Occupying")
-    claim = t.xml.find(f"BehaviorTree/Sequence/Step/Sequence/Sequence[@name='{s} Claim']")
-    assert claim is not None and claim.find("RetryUntilSuccessful/Fallback/Sequence/AwaitQuery").get("timeout_ms") == "900000"
-    assert "FILTER(?other != $task_served)" in claim.find(".//AwaitQuery").get("query")
-    assert (claim.find(".//AwaitQuery").get("phase"), claim.find(".//AwaitQuery").get("check")) == ("cond-wait", "Pre")
+    claim = t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{s} planarTableShuttle1AAS_Occupying']")
+    assert (claim.get("ID"), claim.get("occupies"), claim.get("wait_ms")) == ("OccupyLeaf", shuttle, "900000")
     call = f"{s} planarTableShuttle1AAS_Occupying call"
     run = _Run(store, refused={call: ["NotPermitted", "NotPermitted"]})
     assert run.tick(t.xml.find("BehaviorTree/Sequence")), "\n".join(map(str, run.log))
     assert [entry for entry in run.log if entry[0] == call] == [(call, False), (call, False), (call, True)]
     # Only claims wait: the module's OccupiedBy is asserted in this example, so its Occupying is called as it is.
     m = _step(t, "FillingModuleAAS_Occupying")
-    assert t.xml.find(f"BehaviorTree/Sequence/Step/Sequence/Sequence[@name='{m} Claim']") is None
+    assert t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{m} FillingModuleAAS_Occupying']").get("ID") == "Leaf"
 
 
 def test_a_claim_that_fails_otherwise_fails_the_unit(planned, store):
@@ -291,7 +333,7 @@ def test_a_claim_that_fails_otherwise_fails_the_unit(planned, store):
     s = _step(t, "planarTableShuttle1AAS_Occupying")
     run = _Run(store, refused={f"{s} planarTableShuttle1AAS_Occupying call": ["NotReady"]})
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    assert run.log[-1] == (f"{s} Claimed", False)
+    assert run.log[-1] == (f"{s} planarTableShuttle1AAS_Occupying Claimed", False)
     assert sum(name == f"{s} planarTableShuttle1AAS_Occupying call" for name, _ in run.log) == 1
 
 
