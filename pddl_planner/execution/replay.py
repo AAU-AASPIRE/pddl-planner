@@ -1,15 +1,16 @@
 """The exported graph replayed on the planning problem it came from (plan D52 (4)): nothing is published that this refuses.
 
-From the unit's initial state, the graph runs as section 17.2 has it: a node is ready when its parent runs and every edge
-into it is decided; it runs if one of them is true (or it has none), else it and its descendants are skipped; an edge is
-true when its first node succeeded and its guard holds (an Outcome guard: its leaf ended with that outcome). Every leaf
-runs its action instance atomically, in **every order** the graph leaves open and on **every outcome** of a OneOf (a determinised action on the one it was determinised to). The
-replay refuses a leaf whose precondition does not hold when it may run, a unit stuck with nodes waiting, and an EntryNode
-that ends without the goal (the goal actions of a disjunctive goal applied first). Leaves overlapping in time are taken one
-after the other: what the graph runs in parallel must not interfere in either order, which every order checks.
+From the unit's initial state, the graph (flat, D54) runs as section 17.2 has it: a process is ready when every edge into
+it is decided; it runs if one of them is true (or it has none), else it is skipped; an edge is true when its first
+process succeeded and its guard holds (an Outcome guard: first ended with that outcome). Every process runs its action
+instance atomically, in **every order** the graph leaves open and on **every outcome** of a OneOf (a determinised action
+on the one it was determinised to). The replay refuses a process whose precondition does not hold when it may run, a unit
+stuck with processes waiting, and a graph that ends without the goal (the goal actions of a disjunctive goal applied
+first). Processes overlapping in time are taken one after the other: what the graph runs in parallel must not interfere
+in either order, which every order checks.
 
 A FOND problem is replayed on its true atoms (as the export follows the policy), a numeric one with unified planning's
-sequential simulator. Not yet: Repeat, Alternatives, OnlyIf and condition guards (the exporter writes none).
+sequential simulator. Not yet: condition guards (the exporter writes none).
 """
 
 from __future__ import annotations
@@ -22,37 +23,35 @@ LIMIT = 200_000                                         # configurations: the or
 
 
 def replay(compiled: Compiled, graph, instances: dict, propositional: bool) -> int:
-    """Replay ``graph`` (modplan's Graph) whose leaves run ``instances`` (leaf path -> the plan's ActionInstance) on
+    """Replay ``graph`` (modplan's Graph) whose processes run ``instances`` (process path -> the plan's ActionInstance) on
     ``compiled.problem``; the configurations it went through. Refused where the graph does not reach the goal."""
-    for path, node in graph.nodes.items():
-        if node.repeat is not None or node.alternatives or node.only_if is not None or any(e.condition for e in node.edges):
-            raise Refused(f"{path}: Repeat, Alternatives, OnlyIf and condition guards are not yet replayed")
+    for edge in graph.edges:
+        if edge.condition is not None:
+            raise Refused(f"{edge.path}: condition guards are not yet replayed")
     world = _Atoms(compiled) if propositional else _Simulated(compiled)
     outcomes = {path: {o.id: o.meaning for t in compiled.actions[a.action.name].oneofs for o in t.outcomes}
                 for path, a in instances.items()}
     assumed = {path: getattr(compiled.actions[a.action.name].outcome, "meaning", None) for path, a in instances.items()}
     into: dict[str, list] = {}
-    for node in graph.nodes.values():
-        for edge in node.edges:
-            into.setdefault(edge.second, []).append(edge)
-    parent = {c: p for p, n in graph.nodes.items() for c in n.children}
+    for edge in graph.edges:
+        into.setdefault(edge.second, []).append(edge)
     seen, stack = set(), [(world.initial(), (), ())]
     while stack:
         state, status, ended = stack.pop()
-        status, ended = _settled(graph, parent, into, dict(status), dict(ended))
+        status, ended = _settled(graph, into, dict(status), dict(ended))
         key = (world.key(state), frozenset(status.items()), frozenset(ended.items()))
         if key in seen:
             continue
         seen.add(key)
         if len(seen) > LIMIT:
             raise Refused(f"more than {LIMIT} orders to replay: the graph is not checked")
-        if status.get(graph.root) in ("done", "skipped"):
+        if all(status.get(p) in ("done", "skipped") for p in graph.processes):
             if not world.goal(state):
                 raise Refused(f"a run of the graph ends without the goal: {_run(ended)}")
             continue
         ready = [p for p, s in status.items() if s == "ready"]
         if not ready:
-            raise Refused(f"the graph is stuck with nodes waiting after {_run(ended)}")
+            raise Refused(f"the graph is stuck with processes waiting after {_run(ended)}")
         for path in ready:
             for label, after in world.apply(instances[path], state, path):
                 stack.append((after, tuple({**status, path: "done"}.items()),
@@ -60,30 +59,18 @@ def replay(compiled: Compiled, graph, instances: dict, propositional: bool) -> i
     return len(seen)
 
 
-def _settled(graph, parent: dict, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
-    """Every node decided that can be (17.2): composites started, skipped or done; leaves ready (to run) or skipped."""
-    status.setdefault(graph.root, "running")
+def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
+    """Every process decided that can be (17.2): ready (to run) or skipped."""
     changed = True
     while changed:
         changed = False
-        for path, node in graph.nodes.items():
+        for path in graph.processes:
             if path in status:
-                if status[path] == "running" and node.children and all(
-                        status.get(c) in ("done", "skipped") for c in node.children):
-                    status[path] = "done"
-                    changed = True
-                continue
-            if status.get(parent.get(path)) != "running":
                 continue
             edges = into.get(path, [])
             if any(status.get(e.first) not in ("done", "skipped") for e in edges):
                 continue
-            if edges and not any(_true(e, status, ended) for e in edges):
-                for p in graph.nodes:
-                    if p == path or p.startswith(path + "/"):
-                        status[p] = "skipped"
-            else:
-                status[path] = "running" if node.children else "ready"
+            status[path] = "ready" if not edges or any(_true(e, status, ended) for e in edges) else "skipped"
             changed = True
     return status, ended
 
@@ -91,7 +78,7 @@ def _settled(graph, parent: dict, into: dict, status: dict, ended: dict) -> tupl
 def _true(edge, status: dict, ended: dict) -> bool:
     if status.get(edge.first) != "done":
         return False
-    return edge.outcome is None or ended.get(edge.leaf) == edge.outcome
+    return edge.outcome is None or ended.get(edge.first) == edge.outcome
 
 
 def _run(ended: dict) -> str:

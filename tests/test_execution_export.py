@@ -29,13 +29,13 @@ def exported(line):
 
 def _order(graph):
     return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
-                  for e in graph.nodes[graph.root].edges)
+                  for e in graph.edges)
 
 
-def test_every_step_is_a_leaf_occupying_and_releasing_included(exported):
+def test_every_step_is_a_process_occupying_and_releasing_included(exported):
     result, _, _ = exported
     assert result.findings == ()
-    leaves = {p.rsplit("/", 1)[-1] for p, n in result.graph.nodes.items() if n.leaf}
+    leaves = {p.rsplit("/", 1)[-1] for p in result.graph.processes}
     assert leaves == {"Occupying_planarTableShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling", "MoveToPosition_2",
                       "Releasing_FillingModule", "Occupying_UnloadingStation", "Unloading", "Releasing_UnloadingStation",
                       "Releasing_planarTableShuttle1"}
@@ -65,7 +65,7 @@ def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
     from modplan.execution import candidates
     result, shuttle, line = exported
     graph = result.graph
-    leaves = {p.rsplit("/", 1)[-1]: n for p, n in graph.nodes.items() if n.leaf}
+    leaves = {p.rsplit("/", 1)[-1]: n for p, n in graph.processes.items()}
     move, fill = leaves["MoveToPosition"].binding, leaves["Filling"].binding
     assert move.role == leaves["Releasing_planarTableShuttle1"].binding.role
     shuttles = graph.roles[move.role]
@@ -87,8 +87,8 @@ def test_the_process_aas_holds_the_graph_and_reads_back_the_same(exported):
     process = by_id_short(line, "Vial2mLFillingSliceAAS")
     old = next(s for s in process["submodels"] if s["idShort"] == "ProcessStructure")
     new = next(s for s in result.environment["submodels"] if s["idShort"] == "ProcessStructure")
-    entry = lambda sm: next(e for e in sm["submodelElements"] if e.get("idShort") == "EntryNode")
-    assert entry(new).get("globalAssetId") == entry(old).get("globalAssetId")     # the EntryNode kept, its body new
+    assert new["id"] == old["id"] and new["semanticId"] == old["semanticId"]      # the submodel kept, its body new
+    assert {e["idShort"] for e in new["submodelElements"]} == {"Roles", "Processes", "Precedes"}
 
 
 # ── The graph's shape on plans of its own ────────────────────────────────────
@@ -109,7 +109,7 @@ PROCESS = {"assetAdministrationShells": [{"id": "urn:process", "idShort": "P"}],
 
 
 def _edges(graph):
-    return {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome is not None) for e in graph.nodes[graph.root].edges}
+    return {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome is not None) for e in graph.edges}
 
 
 def test_a_step_beside_a_guarded_one_is_ordered_so_nothing_passes_the_guard():
@@ -121,12 +121,11 @@ def test_a_step_beside_a_guarded_one_is_ordered_so_nothing_passes_the_guard():
     assert _edges(graph) == {("Filling", "Prepare", True), ("Prepare", "Unloading", False)}
 
 
-def test_edges_are_named_apart_from_each_other_and_the_leaves():
+def test_edges_are_named_apart_from_each_other():
     from pddl_planner.execution.export import _graph
-    graph, _ = _graph(_steps("A", "B_C", "A_B", "C"), {(0, 1), (2, 3)}, [], PROCESS)
-    names = [e.path.rsplit("/", 1)[-1] for e in graph.nodes[graph.root].edges]
-    leaves = {p.rsplit("/", 1)[-1] for p in graph.nodes if p != graph.root}
-    assert len(set(names)) == len(names) == 2 and not set(names) & leaves
+    graph, _ = _graph(_steps("A", "B", "A_B", "C", "B_2"), {(0, 1), (0, 4), (2, 3)}, [], PROCESS)
+    names = [e.path.rsplit("/", 1)[-1] for e in graph.edges]
+    assert len(set(names)) == len(names) == 3
 
 
 def test_a_resolved_input_that_names_no_input_is_refused(monkeypatch):
@@ -161,14 +160,12 @@ def test_the_graph_is_replayed_and_one_that_misses_an_order_or_a_guard_is_refuse
     by_step = {id(step): a for step, a in zip(steps, plan.actions)}
     instances = {path: by_step[id(step)] for path, step in leaves.items()}
     assert replay(compiled, graph, instances, propositional=False) > 0
-    root = graph.nodes[graph.root]
-
     def changed(edges):
-        return replace(graph, nodes={**graph.nodes, graph.root: replace(root, edges=tuple(edges))})
-    unclaimed = changed(e for e in root.edges if not e.first.endswith("/Occupying_FillingModule"))
+        return replace(graph, edges=tuple(edges))
+    unclaimed = changed(e for e in graph.edges if not e.first.endswith("/Occupying_FillingModule"))
     with pytest.raises(Refused, match="Filling"):
         replay(compiled, unclaimed, instances, propositional=False)
-    other = changed(replace(e, outcome=LAB + "OutOfTolerance") if e.outcome else e for e in root.edges)
+    other = changed(replace(e, outcome=LAB + "OutOfTolerance") if e.outcome else e for e in graph.edges)
     with pytest.raises(Refused, match="without the goal"):
         replay(compiled, other, instances, propositional=False)
 

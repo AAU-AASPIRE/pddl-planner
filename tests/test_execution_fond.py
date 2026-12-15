@@ -196,7 +196,7 @@ def policy_graph(setting, line):
 
 def _order(graph):
     return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
-                  for e in graph.nodes[graph.root].edges)
+                  for e in graph.edges)
 
 
 @needs_pr2

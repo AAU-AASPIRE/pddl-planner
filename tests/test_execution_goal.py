@@ -344,16 +344,17 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
     assert {"Filling", "Stoppering", "Capping", "Capture", "Scrap_if_OutOfTolerance", "Scrap_if_Failed"} <= used
 
 
+def _short(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
 @needs_pr2
-def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
-    """Plan D52 (2), (3): the Process AAS made from the product has a node per step; each holds its leaf and the claim
-    that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit. On the order's
-    finished goal (D51 (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and
-    the shuttle is released only once the unloading station has the unit: no station claimed before Filling to free it.
-    The unit stays on the shuttle, which moves to each station's processing point (12-15). The nesting coarsens two
-    kinds of order: a station is claimed only once the step before has finished (the plan claims it earlier), and a
-    move to or from a step waits for the step's claim or release; and the loading station's release goes before the
-    whole Filling node."""
+def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
+    """Plan D54 (with D52 (2), (3)): the Process AAS made from the product has a process per step; the process that carries
+    a step out takes it over (its Refines), every other one is the line's, beside it. On the order's finished goal (D51
+    (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and the shuttle is released
+    only once the unloading station has the unit. Filling's and Capture's outcomes guard the edges after them, each
+    station claimed as soon as Filling has ended in tolerance."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
     from modreg import model
@@ -365,44 +366,27 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     compiled = _whole(whole, FOND)
     exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
     assert exported.findings == () and exported.replayed > 0
-    steps_ = {"Filling", "Stoppering", "Capping", "Inspection"}
-    for loss in exported.losses:
-        first, second = loss.split(":")[0].split(" before ")
-        assert ({first, second} <= steps_ or {first.split("_")[0], second.split("_")[0]} == {"MoveToPosition"} | (
-            {first, second} & steps_) or (first, second) == ("Releasing_LoadingStation", "Filling")), loss
     graph = exported.graph
-    short = lambda p: p.replace(graph.root + "/", "")
-    steps = {short(p): n for p, n in graph.nodes.items() if p.rsplit("/", 1)[0] == graph.root and n.children}
-    assert set(steps) == {"Filling", "Stoppering", "Capping", "Inspection"}
-    assert {name: n.refines.rsplit(".", 1)[-1] for name, n in steps.items()} == {
-        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Inspection": "Step_0003"}
-    assert {short(c) for c in steps["Filling"].children} == {
-        "Filling/Occupying_FillingModule", "Filling/Filling", "Filling/Releasing_FillingModule"}
-    assert not any(e.guarded for n in steps.values() for e in n.edges)          # inside a step, one way only
-    exits = {(short(e.first), short(e.second), e.outcome.rsplit("/", 1)[-1], short(e.leaf))
-             for e in graph.nodes[graph.root].edges if e.guarded}
-    # Each outcome leads on with the shuttle's move (to the next point, or the unloading station's) and to the claims
-    # the plan makes then: in tolerance the stations after Filling, each claimed as soon as Filling has ended.
-    assert exits == {("Filling", step, "InTolerance", "Filling/Filling")
-                     for step in ("Stoppering", "Capping", "Inspection", "MoveToPosition_4")} | {
-        ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
-        ("Filling", "MoveToPosition_10", "OutOfTolerance", "Filling/Filling"),
-        ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture"),
-        ("Inspection", "MoveToPosition_11", "Failed", "Inspection/Capture"),
-        ("Inspection", "Occupying_UnloadingStation_3", "Passed", "Inspection/Capture"),
-        ("Inspection", "MoveToPosition_12", "Passed", "Inspection/Capture")}
-    root = graph.nodes[graph.root]
-    assert not [c for c in root.children if "Stoppering" in c and not graph.nodes[c].children]    # no detour
-    shuttle_released = {short(e.second): short(e.first) for e in root.edges if "Releasing_planarTableShuttle1" in e.second}
+    assert {_short(p): n.refines.rsplit(".", 1)[-1] for p, n in graph.processes.items() if n.refines} == {
+        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Capture": "Step_0003"}
+    guarded = {(_short(e.first), _short(e.second), _short(e.outcome)) for e in graph.edges if e.guarded}
+    assert guarded == {("Filling", second, "InTolerance") for second in (
+        "MoveToPosition_4", "Occupying_StopperingStation", "Occupying_CappingStation", "Occupying_InspectionStation",
+        "Releasing_FillingModule")} | {
+        ("Filling", "MoveToPosition_10", "OutOfTolerance"), ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
+        ("Capture", "MoveToPosition_11", "Failed"), ("Capture", "Releasing_InspectionStation", "Failed"),
+        ("Capture", "MoveToPosition_12", "Passed"), ("Capture", "Releasing_InspectionStation_2", "Passed")}
+    assert not [p for p in graph.processes if "Stoppering_" in _short(p)]                          # no detour
+    shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_planarTableShuttle1" in e.second}
     assert len(shuttle_released) == 3 and all(f.startswith("Occupying_UnloadingStation") for f in shuttle_released.values())
-    assert {short(e.first): short(e.second) for e in root.edges if e.first.endswith("Occupying_LoadingStation")} == {
+    assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingStation")} == {
         "Occupying_LoadingStation": "Loading"}
 
 
 @pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
-def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step_it_falls_in(whole):
-    """The sequential plan releases the shuttle between Capture and the inspection station's Releasing: that leaf goes
-    into Inspection (D52 (2): the lowest node holding its neighbours) instead of ordering the step both ways."""
+def test_the_whole_lines_plan_is_flat_and_orders_the_steps(whole):
+    """The sequential plan's graph carries the four steps over and orders them, each through the move that takes the
+    shuttle on to the next station's processing point."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
     from modreg import model
@@ -415,16 +399,11 @@ def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step
     exported = export(compiled, solve_plan(compiled), line, reading, model.environment(process))
     assert exported.findings == () and exported.replayed > 0
     graph = exported.graph
-    tops = {p.rsplit("/", 1)[-1] for p in graph.nodes[graph.root].children}
-    assert {"Filling", "Stoppering", "Capping", "Inspection"} <= tops
-    after = {}
-    for e in graph.nodes[graph.root].edges:
-        after.setdefault(e.first.rsplit("/", 1)[-1], set()).add(e.second.rsplit("/", 1)[-1])
-
-    def reaches(a, b, seen=()):
-        return b in after.get(a, ()) or any(reaches(c, b, (*seen, a)) for c in after.get(a, ()) if c not in seen)
-    # Each step before the next, through the move that takes the shuttle on to the next station's point.
-    assert reaches("Filling", "Stoppering") and reaches("Stoppering", "Capping") and reaches("Capping", "Inspection")
+    refined = {_short(p) for p, n in graph.processes.items() if n.refines}
+    assert refined == {"Filling", "Stoppering", "Capping", "Capture"}
+    s = lambda name: f"{graph.name}/Processes/{name}"
+    assert graph.before(s("Filling"), s("Stoppering")) and graph.before(s("Stoppering"), s("Capping"))
+    assert graph.before(s("Capping"), s("Capture"))
 
 
 def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_nest_a_rejected_one_in_the_reject_nest(whole_line):
