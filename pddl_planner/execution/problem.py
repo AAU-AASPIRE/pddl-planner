@@ -94,6 +94,7 @@ class Compiled:
     losses: list[Loss] = field(default_factory=list)
     formalism: str = PDDL21_NUMERIC
     unit: dict = field(default_factory=dict)            # the unit's initial values: property -> value (admission)
+    product: str = ""                                   # the id of the product's AAS (what the unit's constants are read from)
 
 
 @dataclass(frozen=True)
@@ -820,7 +821,8 @@ class _Compiler:
                 self.problem.add_goal(condition)
         self._released()
         unit = self._initial()
-        return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit)
+        return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit,
+                        product=self.product["assetAdministrationShells"][0]["id"])
 
     def _goal_by_actions(self, condition):
         """A disjunctive goal as a fact one action per disjunct makes true, and every action that changes a fluent a

@@ -361,7 +361,11 @@ class _TreeCompiler:
                 subjects.append(skill_subject(key="task"))
             else:
                 subjects.append(skill_subject(id=step.bound[i]))
-        resolved = parameters(capability, self.envs, {i: v for i, v in step.bound.items() if v not in (UNIT_KEY, TASK_KEY)})
+        # Bound for what the planner resolves: the resources the action runs on, and the unit as its product states it (a
+        # constant of the product, as the vial's rim in Filling's InsertPosition, 12-15).
+        product = self.product["assetAdministrationShells"][0]["id"]
+        resolved = parameters(capability, self.envs, {i: product if v == UNIT_KEY else v for i, v in step.bound.items()
+                                                      if v != TASK_KEY})
         node = skill(self.env(capability.aas), capability.path, subjects, resolved, name=name)
         node.set("results", results)
         return node

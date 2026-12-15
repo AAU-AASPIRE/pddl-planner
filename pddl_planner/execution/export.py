@@ -92,7 +92,7 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     skeleton = _skeleton(process)
     if _step_nodes(compiled, skeleton):
         return _assemble(compiled, steps, _pairs(steps, before), list(envs), process, reading, skeleton, ran)
-    graph, leaves = _graph(steps, before, list(envs), process)
+    graph, leaves = _graph(steps, before, list(envs), process, compiled.product)
     return _publish(graph, leaves, process, reading, ran=ran, envs=list(envs))
 
 
@@ -126,12 +126,12 @@ def _has_structure(process: dict, submodel: str) -> bool:
     return any(s.get("id") == submodel for s in process.get("submodels", []))
 
 
-def _graph(steps: list[Step], before: set, envs: list[dict], process: dict):
+def _graph(steps: list[Step], before: set, envs: list[dict], process: dict, product: str = ""):
     from modplan.execution.graph import Graph, Node
     shell, submodel, root = _structure(process)
     names = _names(steps)
     roles = _Roles(envs)
-    nodes, leaves = _leaves(steps, names, root, envs, roles=roles)
+    nodes, leaves = _leaves(steps, names, root, envs, roles=roles, product=product)
     edges = _edges(_pairs(steps, before), names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))     # as the reader has them
     return Graph(shell, submodel, root, nodes, roles=roles.all()), leaves
@@ -177,7 +177,7 @@ def _names(steps: list[Step], reserved: frozenset = frozenset(), only=None) -> d
 
 
 def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict], parent=None,
-            roles: Optional["_Roles"] = None) -> tuple[dict, dict]:
+            roles: Optional["_Roles"] = None, product: str = "") -> tuple[dict, dict]:
     """A leaf per named step, under ``root`` or the node ``parent`` gives (step index -> its path), bound to the role of
     the instance the plan chose (``roles`` collects them, D53)."""
     from modplan.execution.graph import Binding, Node
@@ -189,7 +189,7 @@ def _leaves(steps: list[Step], names: dict, root: str, envs: list[dict], parent=
         leaves[path] = step
         nodes[path] = Node(path, capability=step.capability.meaning,
                            binding=Binding(roles.of(step.capability.aas), _subjects(step, envs, roles),
-                                           _inputs(step, envs)))
+                                           _inputs(step, envs, product)))
     return nodes, leaves
 
 
@@ -280,7 +280,7 @@ def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, pro
     names = _names(steps)
     shell, submodel, root = _structure(process)
     roles = _Roles(list(envs))
-    nodes, leaves = _leaves(steps, names, root, list(envs), roles=roles)
+    nodes, leaves = _leaves(steps, names, root, list(envs), roles=roles, product=compiled.product)
     edges = _edges(pairs, names, root)
     nodes[root] = Node(root, tuple(sorted(nodes)), tuple(sorted(edges, key=lambda e: e.path)))
     return _publish(Graph(shell, submodel, root, nodes, roles=roles.all()), leaves, process, reading, ran=ran,
@@ -324,7 +324,7 @@ def _assemble(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dic
                             {i for i in nesting.kept if nesting.home[i] == scope}))
     at = lambda i: f"{root}/{nesting.home[i]}" if nesting.home[i] else root
     roles = _Roles(envs)
-    nodes, leaves = _leaves(steps, names, root, envs, parent=at, roles=roles)
+    nodes, leaves = _leaves(steps, names, root, envs, parent=at, roles=roles, product=compiled.product)
     path = lambda token: f"{root}/{token}" if isinstance(token, str) else f"{at(token)}/{names[token]}"
     shown = lambda token: token if isinstance(token, str) else names[token]
     for scope, found in nesting.edges.items():
@@ -526,10 +526,12 @@ def _subjects(step: Step, envs: list[dict], roles: "_Roles") -> tuple:
     return tuple(found)
 
 
-def _inputs(step: Step, envs: list[dict]) -> tuple:
-    """The inputs the planner resolved of the step's Call (D40), each with a reference to the Operation's variable."""
+def _inputs(step: Step, envs: list[dict], product: str = "") -> tuple:
+    """The inputs the planner resolved of the step's Call (D40), each with a reference to the Operation's variable; the unit
+    read as its product (``product``, its AAS's id) states it (a constant of the product, as the vial's rim)."""
     from modplan.execution.graph import Input
-    resolved = parameters(step.capability, envs, step.bound)
+    resolved = parameters(step.capability, envs, {i: product if v == UNIT_KEY else v for i, v in step.bound.items()
+                                                  if v != TASK_KEY and (v != UNIT_KEY or product)})
     if not resolved:
         return ()
     env = _env(envs, step.capability.aas)

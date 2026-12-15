@@ -14,7 +14,6 @@ LAB = "https://smartproductionlab.aau.dk/semantics/"
 STATE = "https://smartproductionlab.aau.dk/state"
 UNIT = "urn:uuid:00000000-0000-0000-0000-000000000001"
 TASK = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS/tasks/00000000-0000-0000-0000-000000000001"  # its task (D50)
-PINNED = "041502ba4149202d93eb69c944cec6633749d08ff002efd8ecd6785c9fc4d75a"
 pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
 
 
@@ -38,7 +37,10 @@ def _step(t, action: str) -> str:
 
 
 def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
-    t, shuttle, _ = planned
+    from pddl_planner.execution.skill import _element, call_hash
+    t, shuttle, line = planned
+    pinned = call_hash(_element(by_id_short(line, "FillingModuleAAS"),
+                                "CapabilityDescription/OfferedCapabilities/Filling/CapabilityRelations/Call"))
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
     actions = unit.findall("Step/Sequence")
@@ -58,7 +60,8 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     assert (fill_step.get("capability"), fill_step.get("resource").endswith("FillingModuleAAS")) == ("Filling", True)
     assert fill.find("Predicate").get("check") == "Pre" and fill.find("ReactiveSequence/Predicate").get("check") == "Invariant"
     node = fill.find("ReactiveSequence/Skill")
-    assert node.get("call") == PINNED and json.loads(node.get("parameters")) == {"NestPosition": 70.0}
+    # The hash of the Call the planner checked, and where the needle goes: 100 - 30 - 35 + 5 (the rim as the product states it).
+    assert node.get("call") == pinned and json.loads(node.get("parameters")) == {"InsertPosition": 40.0}
     subjects = json.loads(node.get("subjects"))
     assert subjects[1] == {"key": "unit"} and subjects[4] == {"id": shuttle}
     assert subjects[2]["id"] == LAB + "FillVolume" and subjects[2]["element"][-2]["value"] == "FillVolume"

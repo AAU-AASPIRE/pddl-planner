@@ -73,7 +73,7 @@ def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
     (index, place), = move.subjects
     assert index == 1 and place.role == fill.role and place.path == "Variables#Measurements.Coordinates.Fill"     # the module's transfer point
     assert dict(fill.subjects)[4].role == move.role and dict(fill.subjects)[4].path is None    # the shuttle holding the vial
-    assert [(i.name, i.value, i.variable.rsplit(".", 1)[-1]) for i in fill.inputs] == [("NestPosition", "70.0", "NestPosition")]
+    assert [(i.name, i.value, i.variable.rsplit(".", 1)[-1]) for i in fill.inputs] == [("InsertPosition", "40.0", "InsertPosition")]
     from modplan.execution import read
     assert shuttle in candidates(graph, move.role, line, read(merged(line)))
 
@@ -157,7 +157,7 @@ def test_the_graph_is_replayed_and_one_that_misses_an_order_or_a_guard_is_refuse
                                batch=batch)
     plan = solve_plan(compiled)
     steps, before = deorder(compiled, plan)
-    graph, leaves = _graph(steps, before, list(line), by_id_short(line, "Vial2mLFillingSliceAAS"))
+    graph, leaves = _graph(steps, before, list(line), by_id_short(line, "Vial2mLFillingSliceAAS"), compiled.product)
     by_step = {id(step): a for step, a in zip(steps, plan.actions)}
     instances = {path: by_step[id(step)] for path, step in leaves.items()}
     assert replay(compiled, graph, instances, propositional=False) > 0
