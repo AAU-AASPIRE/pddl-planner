@@ -205,9 +205,13 @@ def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_gr
     overlapping; no goal action is a leaf."""
     assert policy_graph.findings == ()
     assert _order(policy_graph.graph) == [
+        ("Filling", "MoveToPosition_2", "InTolerance"),
+        ("Filling", "MoveToPosition_3", "OutOfTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
         ("MoveToPosition", "Filling", None),
+        ("MoveToPosition_2", "Occupying_UnloadingStation", None),
+        ("MoveToPosition_3", "Occupying_UnloadingStation_2", None),
         ("Occupying_FillingModule", "Filling", None),
         ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
         ("Occupying_UnloadingStation", "Unloading", None),

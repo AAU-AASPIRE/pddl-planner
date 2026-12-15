@@ -57,7 +57,8 @@ def test_the_roles_plan_is_the_instances_plan_and_leaves_the_spare_unused(planne
     steps, _ = planned
     assert [(role(s.capability.aas), s.capability.path.rsplit("/", 1)[-1]) for s in steps if s.capability.meaning not in
             (LAB + "Occupying", LAB + "Releasing")] == [
-        ("ShuttleA", "MoveToPosition"), ("FillingModule", "Filling"), ("UnloadingStation", "Unloading")]
+        ("ShuttleA", "MoveToPosition"), ("FillingModule", "Filling"), ("ShuttleA", "MoveToPosition"),
+        ("UnloadingStation", "Unloading")]
     used = {role(s.capability.aas) for s in steps} | {role(str(v)) for s in steps for v in s.bound.values()}
     assert "ShuttleB" not in used
 

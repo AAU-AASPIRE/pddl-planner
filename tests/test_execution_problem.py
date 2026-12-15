@@ -29,7 +29,8 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     reading, line, product, shuttle, module, place, batch = slice_
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     plan = solve(compiled)
-    step = {(s.bound[0], s.capability.path.split("/")[-1]): i for i, s in enumerate(plan)}
+    moves = [i for i, s in enumerate(plan) if s.capability.path.endswith("/MoveToPosition")]
+    step = {(s.bound[0], s.capability.path.split("/")[-1]): i for i, s in enumerate(plan) if i not in moves[1:]}
     station = next(s.bound[0] for s in plan if s.capability.path.endswith("/Unloading"))
     assert set(step) == {(shuttle, "Occupying"), (shuttle, "MoveToPosition"), (module, "Occupying"), (module, "Filling"),
                          (module, "Releasing"), (station, "Occupying"), (station, "Unloading"), (station, "Releasing"),
@@ -47,6 +48,11 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     assert step[(module, "Filling")] < step[(station, "Occupying")] < step[(station, "Unloading")] \
         < step[(station, "Releasing")]
     assert step[(station, "Occupying")] < step[(shuttle, "Releasing")]
+    # The vial stays on the shuttle until the unloading station's robot takes it, at the station's processing point,
+    # where the shuttle drives it after Filling (12-15).
+    (away,) = moves[1:]
+    assert plan[away].bound[1] == f"{station}/submodels/Variables#Measurements.Coordinates.Process"
+    assert step[(module, "Filling")] < away < step[(station, "Occupying")]
 
 
 def test_what_it_relaxed_is_reported(slice_):

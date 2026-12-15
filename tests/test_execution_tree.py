@@ -47,7 +47,7 @@ def test_one_sequence_per_action_with_the_skill_the_controller_checks(planned):
     assert len(steps) == len(actions) and all(s.get("node") == a.get("name") for s, a in zip(steps, actions))
     assert sorted(a.get("name")[3:] for a in actions) == sorted([
         "planarTableShuttle1AAS_Occupying", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Occupying",
-        "FillingModuleAAS_Filling", "FillingModuleAAS_Releasing", "UnloadingStationAAS_Occupying",
+        "FillingModuleAAS_Filling", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Releasing", "UnloadingStationAAS_Occupying",
         "UnloadingStationAAS_Unloading", "UnloadingStationAAS_Releasing", "planarTableShuttle1AAS_Releasing"])
     n = _step(t, "FillingModuleAAS_Filling")
     fill = next(a for a in actions if a.get("name").startswith(n))
@@ -100,10 +100,10 @@ def _bind(text: str, bindings: str | None, blackboard: dict) -> str:
 
 class _Run:
     """Ticks the tree once, as the controller would on a store where every call succeeds with `outcome` and answers
-    `outputs`."""
+    `outputs`, and where a moved shuttle arrives at its target (unless `arrives` is false: it stays where it is)."""
 
-    def __init__(self, store, outcome="InTolerance", outputs=None, refused=None):
-        self.store, self.outcome, self.log = store, outcome, []
+    def __init__(self, store, outcome="InTolerance", outputs=None, refused=None, arrives=True):
+        self.store, self.outcome, self.log, self.arrives = store, outcome, [], arrives
         self.refused = dict(refused or {})          # a Skill's name -> [errors it answers before it succeeds]
         self.outputs = {"Weight": 2.02} if outputs is None else outputs
         self.blackboard = {"unit": UNIT, "task": TASK}
@@ -153,6 +153,12 @@ class _Run:
                 served = (device, rdflib.URIRef(LAB + "OccupiedBy"), rdflib.URIRef(TASK))
                 state = self.store.graph(rdflib.URIRef(STATE))
                 state.add(served) if node.get("name").endswith("Occupying call") else state.remove(served)
+            if self.arrives and node.get("name").endswith("MoveToPosition call"):         # the DMP projects where the shuttle now is
+                import rdflib
+                shuttle, place = (rdflib.URIRef(s["id"]) for s in json.loads(node.get("subjects"))[:2])
+                state, lab = self.store.graph(rdflib.URIRef(STATE)), rdflib.Namespace(LAB)
+                for axis in (lab.AbsoluteX, lab.AbsoluteY):
+                    state.set((shuttle, axis, state.value(place, axis)))
             prefix = node.get("results")
             if prefix:
                 self.blackboard.update({prefix + k: v for k, v in self.outputs.items()})
@@ -168,13 +174,16 @@ class _Run:
 def store(planned):
     rdflib = pytest.importorskip("rdflib")
     _, shuttle, line = planned
-    module = by_id_short(line, "FillingModuleAAS")
-    place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.Fill"
+    def point(name, coordinate):
+        variables = next(s["id"] for s in by_id_short(line, name)["submodels"] if s["idShort"] == "Variables")
+        return f"{variables}#Measurements.Coordinates.{coordinate}"
     ds = rdflib.Dataset()
     state, vocabulary = ds.graph(rdflib.URIRef(STATE)), ds.graph(rdflib.URIRef(STATE + "/vocabulary"))
     lab = rdflib.Namespace(LAB)
-    # What the DMP projects: the shuttle 1 mm from the module's fill point; the vocabulary's tolerance, 5 mm.
-    for subject, x, y in ((place, 120.0, 240.0), (shuttle, 121.0, 240.0)):
+    # What the DMP projects: the shuttle 1 mm from the module's fill point, the unloading station's processing point
+    # (its robot takes the unit there; a move puts the shuttle at it, ``_Run``); the vocabulary's tolerance, 5 mm.
+    for subject, x, y in ((point("FillingModuleAAS", "Fill"), 120.0, 240.0), (shuttle, 121.0, 240.0),
+                          (point("UnloadingStationAAS", "Process"), 480.0, 300.0)):
         state.add((rdflib.URIRef(subject), lab.AbsoluteX, rdflib.Literal(x)))
         state.add((rdflib.URIRef(subject), lab.AbsoluteY, rdflib.Literal(y)))
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
@@ -233,7 +242,7 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     t, shuttle, _ = planned
     state = store.graph(rdflib.URIRef(STATE))
     state.set((rdflib.URIRef(shuttle), rdflib.URIRef(LAB + "AbsoluteX"), rdflib.Literal(200.0)))
-    run = _Run(store)
+    run = _Run(store, arrives=False)                                        # it does not get to the fill point
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
     assert run.log[-1] == (f"{_step(t, 'planarTableShuttle1AAS_MoveToPosition')} End shown", False)
 

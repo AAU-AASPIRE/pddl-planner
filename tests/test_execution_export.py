@@ -36,18 +36,21 @@ def test_every_step_is_a_leaf_occupying_and_releasing_included(exported):
     result, _, _ = exported
     assert result.findings == ()
     leaves = {p.rsplit("/", 1)[-1] for p, n in result.graph.nodes.items() if n.leaf}
-    assert leaves == {"Occupying_planarTableShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling",
+    assert leaves == {"Occupying_planarTableShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling", "MoveToPosition_2",
                       "Releasing_FillingModule", "Occupying_UnloadingStation", "Unloading", "Releasing_UnloadingStation",
                       "Releasing_planarTableShuttle1"}
 
 
 def test_the_order_is_the_plans_and_the_hand_over_overlaps(exported):
     """The shuttle is released once the station has taken the vial, not after Unloading: the two resources are held
-    overlapping, as the plan has it. Filling's assumed outcome guards the edge after it."""
+    overlapping, as the plan has it. Filling's assumed outcome guards the edges after it. The shuttle keeps the vial
+    until then and brings it to the unloading station's processing point, where its robot takes it (12-15)."""
     result, _, _ = exported
     assert _order(result.graph) == [
+        ("Filling", "MoveToPosition_2", "InTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("MoveToPosition", "Filling", None),
+        ("MoveToPosition_2", "Occupying_UnloadingStation", None),
         ("Occupying_FillingModule", "Filling", None),
         ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
         ("Occupying_UnloadingStation", "Unloading", None),

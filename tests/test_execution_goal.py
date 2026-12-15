@@ -111,7 +111,11 @@ def test_on_filling_alone_the_fond_graph_is_the_same_as_for_the_batchs_goal(sett
                                  by_id_short(line, "Vial2mLFillingSliceAAS"))
         assert exported.findings == ()
         graphs.append(_order(exported.graph))
-    assert graphs[0] == graphs[1]
+    # The same but for the shuttle's moves: PR2 does not minimize cost, and on the product's goal its policy first sends
+    # the empty shuttle to the unloading station's point, then to the fill point (12-15; to collapse in the exporter).
+    def _steps(graph):
+        return [e for e in graph if not any(n.startswith("MoveToPosition") for n in e[:2])]
+    assert _steps(graphs[0]) == _steps(graphs[1])
     assert ("Filling", "Releasing_FillingModule_2", "OutOfTolerance") in graphs[1]
 
 
@@ -346,8 +350,10 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit. On the order's
     finished goal (D51 (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and
     the shuttle is released only once the unloading station has the unit: no station claimed before Filling to free it.
-    Two orders are coarsened by the nesting: the move and the loading station's release go before the whole Filling
-    node, where the plan needs them only before its Filling and its Occupying."""
+    The unit stays on the shuttle, which moves to each station's processing point (12-15). The nesting coarsens two
+    kinds of order: a station is claimed only once the step before has finished (the plan claims it earlier), and a
+    move to or from a step waits for the step's claim or release; and the loading station's release goes before the
+    whole Filling node."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
     from modreg import model
@@ -359,8 +365,11 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     compiled = _whole(whole, FOND)
     exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
     assert exported.findings == () and exported.replayed > 0
-    assert {loss.split(":")[0] for loss in exported.losses} == {"MoveToPosition before Filling",
-                                                                 "Releasing_LoadingStation before Filling"}
+    steps_ = {"Filling", "Stoppering", "Capping", "Inspection"}
+    for loss in exported.losses:
+        first, second = loss.split(":")[0].split(" before ")
+        assert ({first, second} <= steps_ or {first.split("_")[0], second.split("_")[0]} == {"MoveToPosition"} | (
+            {first, second} & steps_) or (first, second) == ("Releasing_LoadingStation", "Filling")), loss
     graph = exported.graph
     short = lambda p: p.replace(graph.root + "/", "")
     steps = {short(p): n for p, n in graph.nodes.items() if p.rsplit("/", 1)[0] == graph.root and n.children}
@@ -372,10 +381,16 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     assert not any(e.guarded for n in steps.values() for e in n.edges)          # inside a step, one way only
     exits = {(short(e.first), short(e.second), e.outcome.rsplit("/", 1)[-1], short(e.leaf))
              for e in graph.nodes[graph.root].edges if e.guarded}
-    assert exits == {("Filling", "Stoppering", "InTolerance", "Filling/Filling"),
-                     ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
-                     ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture"),
-                     ("Inspection", "Occupying_UnloadingStation_3", "Passed", "Inspection/Capture")}
+    # Each outcome leads on with the shuttle's move (to the next point, or the unloading station's) and to the claims
+    # the plan makes then: in tolerance the stations after Filling, each claimed as soon as Filling has ended.
+    assert exits == {("Filling", step, "InTolerance", "Filling/Filling")
+                     for step in ("Stoppering", "Capping", "Inspection", "MoveToPosition_4")} | {
+        ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
+        ("Filling", "MoveToPosition_10", "OutOfTolerance", "Filling/Filling"),
+        ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture"),
+        ("Inspection", "MoveToPosition_11", "Failed", "Inspection/Capture"),
+        ("Inspection", "Occupying_UnloadingStation_3", "Passed", "Inspection/Capture"),
+        ("Inspection", "MoveToPosition_12", "Passed", "Inspection/Capture")}
     root = graph.nodes[graph.root]
     assert not [c for c in root.children if "Stoppering" in c and not graph.nodes[c].children]    # no detour
     shuttle_released = {short(e.second): short(e.first) for e in root.edges if "Releasing_planarTableShuttle1" in e.second}
@@ -402,8 +417,14 @@ def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step
     graph = exported.graph
     tops = {p.rsplit("/", 1)[-1] for p in graph.nodes[graph.root].children}
     assert {"Filling", "Stoppering", "Capping", "Inspection"} <= tops
-    order = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in graph.nodes[graph.root].edges}
-    assert {("Filling", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection")} <= order
+    after = {}
+    for e in graph.nodes[graph.root].edges:
+        after.setdefault(e.first.rsplit("/", 1)[-1], set()).add(e.second.rsplit("/", 1)[-1])
+
+    def reaches(a, b, seen=()):
+        return b in after.get(a, ()) or any(reaches(c, b, (*seen, a)) for c in after.get(a, ()) if c not in seen)
+    # Each step before the next, through the move that takes the shuttle on to the next station's point.
+    assert reaches("Filling", "Stoppering") and reaches("Stoppering", "Capping") and reaches("Capping", "Inspection")
 
 
 def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_nest_a_rejected_one_in_the_reject_nest(whole_line):
