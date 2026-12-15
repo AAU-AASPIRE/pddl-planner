@@ -753,7 +753,7 @@ class _Compiler:
             and (e.property, e.operand.value) in rejected for e in o.effects)), one_of.outcomes[0])
 
     def _passive(self, capabilities: list):
-        """An object for each instance of the line that offers nothing but a run-time subject may stand for (a tray a
+        """An object for each instance of the line that offers nothing but a run-time subject may stand for (a nest a
         Loading takes the unit from, D51 (2)): one with capabilities has its object from its own (its This)."""
         from modplan.execution import model as m
         from aas_model.types import TYPES
@@ -858,7 +858,7 @@ class _Compiler:
         for prop, k in self.knowledge.items():          # the unit's initial values, from its type's Knowledge
             if k.subject is None and k.initial is not None and prop in self.fluents:
                 values[(UNIT_KEY, prop)] = k.initial.value
-        for k in self.reading.knowledge:                # a resource's asserted values (a tray's MountedAt, D51 (2))
+        for k in self.reading.knowledge:                # a resource's asserted values (a nest's MountedAt, D51 (2))
             if k.subject == k.aas and k.initial is not None and k.kind == "asserted" and k.property in self.fluents:
                 values[(k.aas, k.property)] = k.initial.value
         values.update(self.initial)

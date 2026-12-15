@@ -290,8 +290,8 @@ def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, forma
 
 @pytest.fixture(scope="module")
 def whole(whole_line):
-    """The whole line on the order's finished goal (D51 (3)): the unit starts in the batch's source tray, ends in its good
-    tray with every step's Post, or rejected in its reject tray."""
+    """The whole line on the order's finished goal (D51 (3)): the unit starts in the batch's source nest, ends in its good
+    nest with every step's Post, or rejected in its reject nest."""
     from modplan.execution import read
     from pddl_planner.execution.goal import order_places, product_steps
     from pddl_planner.execution.problem import UNIT_KEY
@@ -344,7 +344,7 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
 def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     """Plan D52 (2), (3): the Process AAS made from the product has a node per step; each holds its leaf and the claim
     that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit. On the order's
-    finished goal (D51 (3)) the unit is loaded from the input tray and unloaded into the good or the reject tray, and
+    finished goal (D51 (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and
     the shuttle is released only once the unloading station has the unit: no station claimed before Filling to free it.
     Two orders are coarsened by the nesting: the move and the loading station's release go before the whole Filling
     node, where the plan needs them only before its Filling and its Occupying."""
@@ -406,14 +406,14 @@ def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step
     assert {("Filling", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection")} <= order
 
 
-def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_tray_a_rejected_one_in_the_reject_tray(whole_line):
+def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_nest_a_rejected_one_in_the_reject_nest(whole_line):
     """D51 (3): with the batch's places, "finished" is (every Post and held by the good destination) or (rejected and held
     by the reject place); the unit starts in the source."""
     from modplan.execution import read
     from pddl_planner.execution.goal import order_places, product_goal
     places = order_places(by_id_short(whole_line, "Vial2mLBatch0001AAS"))
     assert [p.rsplit("/", 1)[-1] for p in (places.source, places.good, places.reject)] == [
-        "InputTrayAAS", "GoodTrayAAS", "RejectTrayAAS"]
+        "InputNestAAS", "GoodNestAAS", "RejectNestAAS"]
     reading = read(merged(whole_line))
     goal = product_goal(reading, by_id_short(whole_line, "Vial2mLAAS"), places=places)
     (either,) = goal.condition

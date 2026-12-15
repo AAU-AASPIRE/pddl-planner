@@ -29,7 +29,7 @@ BATCH = "https://smartproductionlab.aau.dk/batch/"
 
 @dataclass(frozen=True)
 class Places:
-    """Where an order's units come from and go (plan D51 (1)): AAS ids of trays, None where the order names none."""
+    """Where an order's units come from and go (plan D51 (1)): AAS ids of nests, None where the order names none."""
     source: Optional[str] = None
     good: Optional[str] = None
     reject: Optional[str] = None
