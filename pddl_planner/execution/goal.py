@@ -6,8 +6,12 @@ InTolerance``, ``Stoppered``, ...); the reader reads it as a capability's (``rea
 ``RequiredCapabilities``, which no plan uses as an action). A later step's Post on the same property of the same subject replaces an
 earlier one (partial, then full stoppering): the goal is the state the Posts reach, not their conjunction.
 
+With the order's places (plan D51 (3), ``order_places(batch)``) "finished" also says where the unit ends: (the Posts and
+held by the good destination) or (rejected and held by the reject place); the unit starts held by the source.
+
     goal = product_goal(reading, product)                       # the whole Bill of Process
     goal = product_goal(reading, product, steps={"Filling"})    # only these steps (the filling slice)
+    goal = product_goal(reading, product, places=order_places(batch))
     compiled = compile_problem(reading, line, product, initial, goal=goal)
 """
 from __future__ import annotations
@@ -19,6 +23,28 @@ from .sequence import Precedence, Unsupported, precedence
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 REJECTED = LAB + "Rejected"
+HELD_BY = LAB + "HeldBy"
+BATCH = "https://smartproductionlab.aau.dk/batch/"
+
+
+@dataclass(frozen=True)
+class Places:
+    """Where an order's units come from and go (plan D51 (1)): AAS ids of trays, None where the order names none."""
+    source: Optional[str] = None
+    good: Optional[str] = None
+    reject: Optional[str] = None
+
+
+def order_places(batch: dict) -> Places:
+    """The places the batch (the order, its AAS environment) names in its BatchInformation."""
+    found = {}
+    for submodel in batch.get("submodels", []):
+        for element in submodel.get("submodelElements") or ():
+            sid = ((element.get("semanticId") or {}).get("keys") or [{}])[0].get("value", "")
+            if sid.startswith(BATCH) and element.get("modelType") == "ReferenceElement":
+                keys = (element.get("value") or {}).get("keys") or []
+                found[sid[len(BATCH):].split("/")[0]] = keys[0]["value"] if keys else None
+    return Places(found.get("Source"), found.get("GoodDestination"), found.get("RejectDestination"))
 
 
 def _post_of(reading, product: dict, keys: tuple[tuple[str, str], ...], node: str):
@@ -84,10 +110,12 @@ def _compose(terms_in_order) -> dict:
     return reached
 
 
-def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None) -> ProductSteps:
+def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None,
+                  places: Optional[Places] = None) -> ProductSteps:
     """The steps of a unit of ``product`` (its AAS environment; ``others``: the AASs a ``call`` node's sequence may be in) and
     its goal: every step's Post in the sequence's order, or the unit rejected. ``steps``: only the steps with these NodeIds
-    (the others are left out, and so is what they would leave). Refused: a step whose required capability has no Post, or
+    (the others are left out, and so is what they would leave). ``places``: the order's, so that a finished unit is also in
+    the good destination and a rejected one in the reject place (D51 (3)). Refused: a step whose required capability has no Post, or
     whose Post is no different from the state the steps before it leave; a Post term that is no relation on the unit."""
     from modplan.execution import model as m
 
@@ -123,16 +151,27 @@ def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Op
                               tuple(_compose(t for a in right_before for t in posts[a]).values())))
     aas = product["assetAdministrationShells"][0]["id"]
     path = "ProductionSequence/Goal"
+    subjects = tuple(subjects or ())
     rejected = m.Condition(f"{path}/Rejected", m.Fluent(f"{path}/Rejected/Fluent", REJECTED, m.SubjectRef(0)), "eq",
                            m.Literal("boolean", True, "xs:boolean"))
-    good = m.And(tuple(_compose(t for n in nodes for t in posts[n]).values()), f"{path}/Good")
-    goal = m.Goal(aas=aas, path=path, subjects=tuple(subjects or ()), condition=(m.Or((good, rejected), path),))
+    good_terms = tuple(_compose(t for n in nodes for t in posts[n]).values())
+    if places is not None and places.good and places.reject:
+        subjects += (m.FixedSubject("GoodDestination", places.good), m.FixedSubject("RejectDestination", places.reject))
+
+        def held(where: str, index: int):
+            return m.Condition(f"{path}/{where}", m.Fluent(f"{path}/{where}/Fluent", HELD_BY, m.SubjectRef(0)), "eq",
+                               m.SubjectRef(index))
+        good_terms += (held("InGoodDestination", len(subjects) - 2),)
+        rejected = m.And((rejected, held("InRejectDestination", len(subjects) - 1)), f"{path}/Rejected")
+    good = m.And(good_terms, f"{path}/Good")
+    goal = m.Goal(aas=aas, path=path, subjects=subjects, condition=(m.Or((good, rejected), path),))
     return ProductSteps(tuple(plans), goal)
 
 
-def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None):
+def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None,
+                 places: Optional[Places] = None):
     """The goal of a unit of ``product``: ``product_steps(...).goal``."""
-    return product_steps(reading, product, others, steps).goal
+    return product_steps(reading, product, others, steps, places).goal
 
 
-__all__ = ["ProductSteps", "StepPlan", "product_goal", "product_steps"]
+__all__ = ["Places", "ProductSteps", "StepPlan", "order_places", "product_goal", "product_steps"]

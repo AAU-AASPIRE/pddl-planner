@@ -290,13 +290,16 @@ def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, forma
 
 @pytest.fixture(scope="module")
 def whole(whole_line):
+    """The whole line on the order's finished goal (D51 (3)): the unit starts in the batch's source tray, ends in its good
+    tray with every step's Post, or rejected in its reject tray."""
     from modplan.execution import read
-    from pddl_planner.execution.goal import product_steps
+    from pddl_planner.execution.goal import order_places, product_steps
     from pddl_planner.execution.problem import UNIT_KEY
-    shuttle = by_id_short(whole_line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
     reading = read(merged(whole_line))
     product = by_id_short(whole_line, "Vial2mLAAS")
-    return reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, product_steps(reading, product)
+    places = order_places(by_id_short(whole_line, "Vial2mLBatch0001AAS"))
+    return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): places.source},
+            product_steps(reading, product, places=places))
 
 
 def _whole(whole, formalism):
@@ -340,7 +343,11 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
 @needs_pr2
 def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     """Plan D52 (2), (3): the Process AAS made from the product has a node per step; each holds its leaf and the claim
-    that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit."""
+    that serves it, the Releasing after each outcome is one, and the outcomes guard the step's exit. On the order's
+    finished goal (D51 (3)) the unit is loaded from the input tray and unloaded into the good or the reject tray, and
+    the shuttle is released only once the unloading station has the unit: no station claimed before Filling to free it.
+    Two orders are coarsened by the nesting: the move and the loading station's release go before the whole Filling
+    node, where the plan needs them only before its Filling and its Occupying."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
     from modreg import model
@@ -351,7 +358,9 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
     inject_ids(process)
     compiled = _whole(whole, FOND)
     exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
-    assert exported.findings == () and exported.losses == () and exported.replayed > 0
+    assert exported.findings == () and exported.replayed > 0
+    assert {loss.split(":")[0] for loss in exported.losses} == {"MoveToPosition before Filling",
+                                                                 "Releasing_LoadingStation before Filling"}
     graph = exported.graph
     short = lambda p: p.replace(graph.root + "/", "")
     steps = {short(p): n for p, n in graph.nodes.items() if p.rsplit("/", 1)[0] == graph.root and n.children}
@@ -365,7 +374,14 @@ def test_the_whole_lines_policy_is_nested_under_the_products_steps(whole):
              for e in graph.nodes[graph.root].edges if e.guarded}
     assert exits == {("Filling", "Stoppering", "InTolerance", "Filling/Filling"),
                      ("Filling", "Occupying_UnloadingStation", "OutOfTolerance", "Filling/Filling"),
-                     ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture")}
+                     ("Inspection", "Occupying_UnloadingStation_2", "Failed", "Inspection/Capture"),
+                     ("Inspection", "Occupying_UnloadingStation_3", "Passed", "Inspection/Capture")}
+    root = graph.nodes[graph.root]
+    assert not [c for c in root.children if "Stoppering" in c and not graph.nodes[c].children]    # no detour
+    shuttle_released = {short(e.second): short(e.first) for e in root.edges if "Releasing_planarTableShuttle1" in e.second}
+    assert len(shuttle_released) == 3 and all(f.startswith("Occupying_UnloadingStation") for f in shuttle_released.values())
+    assert {short(e.first): short(e.second) for e in root.edges if e.first.endswith("Occupying_LoadingStation")} == {
+        "Occupying_LoadingStation": "Loading"}
 
 
 @pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
@@ -388,3 +404,22 @@ def test_the_whole_lines_plan_is_nested_too_the_shuttles_release_inside_the_step
     assert {"Filling", "Stoppering", "Capping", "Inspection"} <= tops
     order = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in graph.nodes[graph.root].edges}
     assert {("Filling", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection")} <= order
+
+
+def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_tray_a_rejected_one_in_the_reject_tray(whole_line):
+    """D51 (3): with the batch's places, "finished" is (every Post and held by the good destination) or (rejected and held
+    by the reject place); the unit starts in the source."""
+    from modplan.execution import read
+    from pddl_planner.execution.goal import order_places, product_goal
+    places = order_places(by_id_short(whole_line, "Vial2mLBatch0001AAS"))
+    assert [p.rsplit("/", 1)[-1] for p in (places.source, places.good, places.reject)] == [
+        "InputTrayAAS", "GoodTrayAAS", "RejectTrayAAS"]
+    reading = read(merged(whole_line))
+    goal = product_goal(reading, by_id_short(whole_line, "Vial2mLAAS"), places=places)
+    (either,) = goal.condition
+    good, rejected = either.terms
+    where = {s.name: s.target for s in goal.subjects if hasattr(s, "target")}
+    assert where == {"GoodDestination": places.good, "RejectDestination": places.reject}
+    held = lambda terms: [t.operand.index for t in terms if getattr(t, "fluent", None) and t.fluent.property.endswith("HeldBy")]
+    assert [goal.subjects[i].name for i in held(good.terms)] == ["GoodDestination"]
+    assert [goal.subjects[i].name for i in held(rejected.terms)] == ["RejectDestination"]

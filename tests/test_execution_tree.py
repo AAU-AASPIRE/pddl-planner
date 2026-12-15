@@ -180,7 +180,21 @@ def store(planned):
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
     # And the shuttle's queue head, observed: the task, as the device shows it once the shuttle is occupied.
     state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(TASK)))
+    # And where each tray is mounted: asserted, the tray's Initial (D51 (2)).
+    for env in line:
+        for variable in _knowledge_of(env):
+            meaning = (variable.get("supplementalSemanticIds") or [{}])[0].get("keys", [{}])[0].get("value")
+            initial = next((e for e in variable.get("value", []) if e.get("idShort") == "Initial"), None)
+            if meaning == LAB + "MountedAt" and initial is not None:
+                state.add((rdflib.URIRef(env["assetAdministrationShells"][0]["id"]), lab.MountedAt,
+                           rdflib.URIRef(initial["value"])))
     return ds
+
+
+def _knowledge_of(env: dict) -> list:
+    variables = next((s for s in env.get("submodels", []) if s.get("idShort") == "Variables"), {})
+    knowledge = next((e for e in variables.get("submodelElements") or [] if e.get("idShort") == "Knowledge"), {})
+    return knowledge.get("value") or []
 
 
 def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
@@ -195,11 +209,13 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     assert state.value(unit, lab.FillResult) == lab.InTolerance
     assert state.value(rdflib.URIRef(TASK), lab.Serves) == unit           # admitted: the task that makes it (D50)
     # And it released what it occupied: neither the module, the unloading station nor the shuttle serves it any more,
-    # and the unit has left the line (held by nothing).
+    # and the unit has left the line: in a tray at the unloading station (D51 (2); the batch's hand-written goal does not
+    # say which, the goal generated with the order's places would).
     assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) is None
     assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/UnloadingStationAAS"), lab.OccupiedBy) is None
     assert state.value(rdflib.URIRef(shuttle), lab.OccupiedBy) is None
-    assert state.value(unit, lab.HeldBy) is None
+    assert state.value(state.value(unit, lab.HeldBy), lab.MountedAt) == rdflib.URIRef(
+        "https://smartproductionlab.aau.dk/aas/UnloadingStationAAS")
     assert float(state.value(unit, lab.FillWeight)) == 2.02
     assert float(state.value(unit, lab.RimHeight)) == 35.0                 # admitted: a constant of the vial a Call reads
     # Each value has one provenance record, keyed as the DMP keys it: the last write's writer, time and call.

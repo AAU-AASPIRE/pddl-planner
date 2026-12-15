@@ -752,6 +752,26 @@ class _Compiler:
             isinstance(e, m.Effect) and e.op == "assign" and isinstance(e.operand, m.Literal)
             and (e.property, e.operand.value) in rejected for e in o.effects)), one_of.outcomes[0])
 
+    def _passive(self, capabilities: list):
+        """An object for each instance of the line that offers nothing but a run-time subject may stand for (a tray a
+        Loading takes the unit from, D51 (2)): one with capabilities has its object from its own (its This)."""
+        from modplan.execution import model as m
+        from aas_model.types import TYPES
+        wanted = {s.stands_for[len(TYPE_AAS):] for c in capabilities for s in c.subjects
+                  if isinstance(s, m.RuntimeSubject) and s.stands_for.startswith(TYPE_AAS)}
+        for env in self.envs:
+            shell = self._shell(env)
+            if shell["id"] in self.objects or (shell.get("assetInformation") or {}).get("assetKind") == "Type":
+                continue
+            at = ((shell.get("derivedFrom") or {}).get("keys") or [{}])[0].get("value", "")
+            at = at[len(TYPE_AAS):] if at.startswith(TYPE_AAS) else None
+            chain = []
+            while at and at not in chain:
+                chain.append(at)
+                at = TYPES[at].parent if at in TYPES else None
+            if wanted & set(chain) and not {"Product"} & set(chain):
+                self._fixed(shell["id"])
+
     def _unit_parameter(self, capability, subjects: dict):
         """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""
         from modplan.execution import model as m
@@ -788,8 +808,12 @@ class _Compiler:
             for step in serving or [None]:
                 name, info = self._action(c, step, len(serving) > 1)
                 actions[name] = info
+        self._passive(capabilities)
+        from modplan.execution import model as m
+        bound = {0: self.unit, **{i: self._fixed(g.target) for i, g in enumerate(goal.subjects)
+                                  if isinstance(g, m.FixedSubject)}}      # the order's places (D51 (3))
         for term in goal.condition:
-            condition = self._condition(term, _GoalScope(goal), {0: self.unit})
+            condition = self._condition(term, _GoalScope(goal), bound)
             if self.fond and _disjunctive(condition):
                 self._goal_by_actions(condition)
             else:
@@ -834,6 +858,9 @@ class _Compiler:
         for prop, k in self.knowledge.items():          # the unit's initial values, from its type's Knowledge
             if k.subject is None and k.initial is not None and prop in self.fluents:
                 values[(UNIT_KEY, prop)] = k.initial.value
+        for k in self.reading.knowledge:                # a resource's asserted values (a tray's MountedAt, D51 (2))
+            if k.subject == k.aas and k.initial is not None and k.kind == "asserted" and k.property in self.fluents:
+                values[(k.aas, k.property)] = k.initial.value
         values.update(self.initial)
         for prop, (fluent, kind) in self.fluents.items():
             if kind == "number" and self.fond:              # a number starts at 0 unless given
