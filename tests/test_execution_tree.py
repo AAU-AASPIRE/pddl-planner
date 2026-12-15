@@ -79,6 +79,27 @@ def test_one_leaf_template_per_action_with_the_skill_the_controller_checks(plann
     assert f"invocation={{a{n}_invocation}}" in ending["bindings"]
 
 
+def test_the_tree_is_one_bt_controller_accepts(planned):
+    """bt-controller's schema (its schema/, kept current by its tests): every node as its XSD has it, and every leaf
+    template given each of its ports and no other."""
+    from pathlib import Path
+    import xml.etree.ElementTree as ET
+    schema = Path(__file__).resolve().parents[2] / "bt-controller" / "schema"
+    if not schema.exists():
+        pytest.skip("bt-controller is not beside pddl-planner")
+    etree = pytest.importorskip("lxml.etree")
+    t, *_ = planned
+    xsd = etree.XMLSchema(etree.parse(str(schema / "tree.xsd")))
+    assert xsd.validate(etree.fromstring(t.text().encode()).getroottree()), str(xsd.error_log)
+    models = {m.get("ID"): {p.get("name") for p in m.findall("input_port")}
+              for m in ET.parse(schema / "templates.xml").getroot().findall("TreeNodesModel/SubTree")}
+    leaves = t.xml.findall(".//SubTree")
+    assert leaves and {leaf.get("ID") for leaf in leaves} <= set(models)
+    for leaf in leaves:
+        given = set(leaf.keys()) - {"ID", "name", "_autoremap"}
+        assert given == models[leaf.get("ID")], (leaf.get("name"), given ^ models[leaf.get("ID")])
+
+
 def _script(text: str):
     """A value of BT.CPP's scripting language, as the tree writes them: a quoted string, true or false."""
     text = text.strip()
