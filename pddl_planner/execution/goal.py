@@ -6,12 +6,15 @@ InTolerance``, ``Stoppered``, ...); the reader reads it as a capability's (``rea
 ``RequiredCapabilities``, which no plan uses as an action). A later step's Post on the same property of the same subject replaces an
 earlier one (partial, then full stoppering): the goal is the state the Posts reach, not their conjunction.
 
-With the order's places (plan D51 (3), ``order_places(batch)``) "finished" also says where the unit ends: (the Posts and
-held by the good destination) or (rejected and held by the reject place); the unit starts held by the source.
+With ``delivered`` (plan D57) "finished" also says the unit left the line: (the Posts and delivered, which only the
+unloading station's Unloading into one of its delivery nests makes true) or rejected (which only Scrap, into a rejection
+nest, does). No order names a nest: the stations own theirs, and a unit starts in the supply nest that holds the material
+the product's bill of material names (``supply_nest(reading, product)``).
 
     goal = product_goal(reading, product)                       # the whole Bill of Process
     goal = product_goal(reading, product, steps={"Filling"})    # only these steps (the filling slice)
-    goal = product_goal(reading, product, places=order_places(batch))
+    goal = product_goal(reading, product, delivered=True)
+    initial = {(UNIT_KEY, LAB + "HeldBy"): supply_nest(reading, product)}
     compiled = compile_problem(reading, line, product, initial, goal=goal)
 """
 from __future__ import annotations
@@ -23,28 +26,47 @@ from .sequence import Precedence, Unsupported, precedence
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 REJECTED = LAB + "Rejected"
-HELD_BY = LAB + "HeldBy"
-BATCH = "https://smartproductionlab.aau.dk/batch/"
+DELIVERED = LAB + "Delivered"
+NEST_PURPOSE = LAB + "NestPurpose"
+MATERIAL = LAB + "Material"
+SUPPLY = LAB + "Supply"
 
 
-@dataclass(frozen=True)
-class Places:
-    """Where an order's units come from and go (plan D51 (1)): AAS ids of nests, None where the order names none."""
-    source: Optional[str] = None
-    good: Optional[str] = None
-    reject: Optional[str] = None
+def materials(product: dict) -> set[str]:
+    """The materials the product's bill of material names: the asset ids of its parts (self-managed entities, plan D57)."""
+    found: set[str] = set()
 
-
-def order_places(batch: dict) -> Places:
-    """The places the batch (the order, its AAS environment) names in its BatchInformation."""
-    found = {}
-    for submodel in batch.get("submodels", []):
+    def walk(entity: dict, top: bool):
+        if not top and entity.get("globalAssetId"):
+            found.add(entity["globalAssetId"])
+        for child in entity.get("statements") or ():
+            if child.get("modelType") == "Entity":
+                walk(child, False)
+    for submodel in product.get("submodels", []):
         for element in submodel.get("submodelElements") or ():
-            sid = ((element.get("semanticId") or {}).get("keys") or [{}])[0].get("value", "")
-            if sid.startswith(BATCH) and element.get("modelType") == "ReferenceElement":
-                keys = (element.get("value") or {}).get("keys") or []
-                found[sid[len(BATCH):].split("/")[0]] = keys[0]["value"] if keys else None
-    return Places(found.get("Source"), found.get("GoodDestination"), found.get("RejectDestination"))
+            if element.get("modelType") == "Entity":
+                walk(element, True)
+    return found
+
+
+def supply_nests(reading) -> dict[str, Optional[str]]:
+    """The line's supply nests (NestPurpose Supply, asserted), each with the material it holds (its Material, or None)."""
+    initial = {(k.aas, k.property): k.initial.value for k in reading.knowledge if k.initial is not None}
+    return {aas: initial.get((aas, MATERIAL)) for (aas, prop), value in initial.items()
+            if prop == NEST_PURPOSE and value == SUPPLY}
+
+
+def supply_nest(reading, product: dict) -> str:
+    """The supply nest a unit of ``product`` starts in: the one that holds a material the product's bill of material names
+    (plan D57: the station owns its nests, the order names none). Refused where no supply nest holds one, or more than
+    one does (which one is then the scheduler's, not yet chosen)."""
+    named = materials(product)
+    fitting = sorted(n for n, m in supply_nests(reading).items() if m in named)
+    if len(fitting) != 1:
+        held = ", ".join(f"{n.rsplit('/', 1)[-1]}: {m or 'nothing'}" for n, m in sorted(supply_nests(reading).items()))
+        raise Unsupported(f"{'no' if not fitting else 'more than one'} supply nest holds a material of the product's bill of "
+                          f"material ({', '.join(sorted(named)) or 'none named'}); the supply nests hold {held or 'nothing'}")
+    return fitting[0]
 
 
 def _post_of(reading, product: dict, keys: tuple[tuple[str, str], ...], node: str):
@@ -111,11 +133,11 @@ def _compose(terms_in_order) -> dict:
 
 
 def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None,
-                  places: Optional[Places] = None) -> ProductSteps:
+                  delivered: bool = False) -> ProductSteps:
     """The steps of a unit of ``product`` (its AAS environment; ``others``: the AASs a ``call`` node's sequence may be in) and
     its goal: every step's Post in the sequence's order, or the unit rejected. ``steps``: only the steps with these NodeIds
-    (the others are left out, and so is what they would leave). ``places``: the order's, so that a finished unit is also in
-    the good destination and a rejected one in the reject place (D51 (3)). Refused: a step whose required capability has no Post, or
+    (the others are left out, and so is what they would leave). ``delivered``: a finished unit has also left the line into a
+    delivery nest (D57); a rejected one is in a rejection nest anyway, as only Scrap rejects. Refused: a step whose required capability has no Post, or
     whose Post is no different from the state the steps before it leave; a Post term that is no relation on the unit."""
     from modplan.execution import model as m
 
@@ -155,23 +177,18 @@ def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Op
     rejected = m.Condition(f"{path}/Rejected", m.Fluent(f"{path}/Rejected/Fluent", REJECTED, m.SubjectRef(0)), "eq",
                            m.Literal("boolean", True, "xs:boolean"))
     good_terms = tuple(_compose(t for n in nodes for t in posts[n]).values())
-    if places is not None and places.good and places.reject:
-        subjects += (m.FixedSubject("GoodDestination", places.good), m.FixedSubject("RejectDestination", places.reject))
-
-        def held(where: str, index: int):
-            return m.Condition(f"{path}/{where}", m.Fluent(f"{path}/{where}/Fluent", HELD_BY, m.SubjectRef(0)), "eq",
-                               m.SubjectRef(index))
-        good_terms += (held("InGoodDestination", len(subjects) - 2),)
-        rejected = m.And((rejected, held("InRejectDestination", len(subjects) - 1)), f"{path}/Rejected")
+    if delivered:
+        good_terms += (m.Condition(f"{path}/Delivered", m.Fluent(f"{path}/Delivered/Fluent", DELIVERED, m.SubjectRef(0)),
+                                   "eq", m.Literal("boolean", True, "xs:boolean")),)
     good = m.And(good_terms, f"{path}/Good")
     goal = m.Goal(aas=aas, path=path, subjects=subjects, condition=(m.Or((good, rejected), path),))
     return ProductSteps(tuple(plans), goal)
 
 
 def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Optional[Iterable[str]] = None,
-                 places: Optional[Places] = None):
+                 delivered: bool = False):
     """The goal of a unit of ``product``: ``product_steps(...).goal``."""
-    return product_steps(reading, product, others, steps, places).goal
+    return product_steps(reading, product, others, steps, delivered).goal
 
 
-__all__ = ["Places", "ProductSteps", "StepPlan", "order_places", "product_goal", "product_steps"]
+__all__ = ["ProductSteps", "StepPlan", "materials", "product_goal", "product_steps", "supply_nest", "supply_nests"]

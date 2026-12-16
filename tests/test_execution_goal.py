@@ -148,13 +148,13 @@ def _stoppering(setting):
         end=(m.Effect(path + "/End0", m.Fluent(path + "/End0/F", LAB + "Stoppered", unit), "assign", m.Literal("boolean", True)),))
 
 
-def _with_steps(setting, chosen, formalism, extra=()):
+def _with_steps(setting, chosen, formalism, extra=(), delivered=False):
     from pddl_planner.execution.goal import product_steps
     from pddl_planner.execution.problem import compile_problem, planned_with
     reading, line, product, initial, batch = setting
     capabilities = [c for c in reading.capabilities if planned_with(c)] + list(extra)
     return compile_problem(reading, line, product, initial, capabilities=capabilities, formalism=formalism,
-                           steps=product_steps(reading, product, steps=chosen))
+                           steps=product_steps(reading, product, steps=chosen, delivered=delivered))
 
 
 def test_an_action_that_carries_out_a_step_knows_it_and_the_others_do_not(setting):
@@ -294,16 +294,15 @@ def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, forma
 
 @pytest.fixture(scope="module")
 def whole(whole_line):
-    """The whole line on the order's finished goal (D51 (3)): the unit starts in the batch's source nest, ends in its good
-    nest with every step's Post, or rejected in its reject nest."""
+    """The whole line on the finished goal (D57): the unit starts in the supply nest holding the product's material, ends
+    delivered with every step's Post, or rejected."""
     from modplan.execution import read
-    from pddl_planner.execution.goal import order_places, product_steps
+    from pddl_planner.execution.goal import product_steps, supply_nest
     from pddl_planner.execution.problem import UNIT_KEY
     reading = read(merged(whole_line))
     product = by_id_short(whole_line, "Vial2mLAAS")
-    places = order_places(by_id_short(whole_line, "Vial2mLBatch0001AAS"))
-    return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): places.source},
-            product_steps(reading, product, places=places))
+    return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): supply_nest(reading, product)},
+            product_steps(reading, product, delivered=True))
 
 
 def _whole(whole, formalism):
@@ -406,20 +405,27 @@ def test_the_whole_lines_plan_is_flat_and_orders_the_steps(whole):
     assert graph.before(s("Capping"), s("Capture"))
 
 
-def test_the_orders_places_end_the_goal_a_finished_unit_in_the_good_nest_a_rejected_one_in_the_reject_nest(whole_line):
-    """D51 (3): with the batch's places, "finished" is (every Post and held by the good destination) or (rejected and held
-    by the reject place); the unit starts in the source."""
+def test_a_finished_unit_is_delivered_and_starts_in_the_supply_nest_holding_its_material(whole_line):
+    """D57: no order names a nest. "Finished" is (every Post and delivered) or rejected; the unit starts in the supply nest
+    whose material the product's bill of material names, and none fits where no supply nest holds it."""
+    import copy
     from modplan.execution import read
-    from pddl_planner.execution.goal import order_places, product_goal
-    places = order_places(by_id_short(whole_line, "Vial2mLBatch0001AAS"))
-    assert [p.rsplit("/", 1)[-1] for p in (places.source, places.good, places.reject)] == [
-        "InputNestAAS", "GoodNestAAS", "RejectNestAAS"]
+    from pddl_planner.execution.goal import materials, product_goal, supply_nest, supply_nests
+    from pddl_planner.execution.sequence import Unsupported
     reading = read(merged(whole_line))
-    goal = product_goal(reading, by_id_short(whole_line, "Vial2mLAAS"), places=places)
+    product = by_id_short(whole_line, "Vial2mLAAS")
+    assert {m.rsplit("/", 1)[-1] for m in materials(product)} == {"Vial2R", "DemoLiquid", "RubberStopper13", "CrimpCap13"}
+    assert {n.rsplit("/", 1)[-1] for n in supply_nests(reading)} == {"InputNestAAS"}
+    assert supply_nest(reading, product).endswith("/InputNestAAS")
+    other = copy.deepcopy(product)
+    for submodel in other["submodels"]:
+        for element in submodel.get("submodelElements") or ():
+            for child in element.get("statements") or ():
+                child.pop("globalAssetId", None)
+    with pytest.raises(Unsupported, match="no supply nest holds a material"):
+        supply_nest(reading, other)
+    goal = product_goal(reading, product, delivered=True)
     (either,) = goal.condition
     good, rejected = either.terms
-    where = {s.name: s.target for s in goal.subjects if hasattr(s, "target")}
-    assert where == {"GoodDestination": places.good, "RejectDestination": places.reject}
-    held = lambda terms: [t.operand.index for t in terms if getattr(t, "fluent", None) and t.fluent.property.endswith("HeldBy")]
-    assert [goal.subjects[i].name for i in held(good.terms)] == ["GoodDestination"]
-    assert [goal.subjects[i].name for i in held(rejected.terms)] == ["RejectDestination"]
+    assert [t.fluent.property for t in good.terms][-1] == LAB + "Delivered"
+    assert rejected.fluent.property == LAB + "Rejected"

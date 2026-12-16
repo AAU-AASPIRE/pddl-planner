@@ -274,13 +274,14 @@ def store(planned):
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
     # And the shuttle's queue head, observed: the task, as the device shows it once the shuttle is occupied.
     state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(TASK)))
-    # And where each nest is mounted: asserted, the nest's Initial (D51 (2)).
+    # And where each nest is mounted, what it is for and what it holds: asserted, the nest's Initials (D51 (2), D57).
+    asserted = {LAB + name: lab[name] for name in ("MountedAt", "NestPurpose", "Material")}
     for env in line:
         for variable in _knowledge_of(env):
             meaning = (variable.get("supplementalSemanticIds") or [{}])[0].get("keys", [{}])[0].get("value")
             initial = next((e for e in variable.get("value", []) if e.get("idShort") == "Initial"), None)
-            if meaning == LAB + "MountedAt" and initial is not None:
-                state.add((rdflib.URIRef(env["assetAdministrationShells"][0]["id"]), lab.MountedAt,
+            if meaning in asserted and initial is not None:
+                state.add((rdflib.URIRef(env["assetAdministrationShells"][0]["id"]), asserted[meaning],
                            rdflib.URIRef(initial["value"])))
     return ds
 

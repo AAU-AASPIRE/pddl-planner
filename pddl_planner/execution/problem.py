@@ -812,7 +812,7 @@ class _Compiler:
         self._passive(capabilities)
         from modplan.execution import model as m
         bound = {0: self.unit, **{i: self._fixed(g.target) for i, g in enumerate(goal.subjects)
-                                  if isinstance(g, m.FixedSubject)}}      # the order's places (D51 (3))
+                                  if isinstance(g, m.FixedSubject)}}      # a goal's fixed subjects
         for term in goal.condition:
             condition = self._condition(term, _GoalScope(goal), bound)
             if self.fond and _disjunctive(condition):
