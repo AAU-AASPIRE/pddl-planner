@@ -29,6 +29,11 @@ does not take disjunctive goals.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
+
+The cheapest plan (D58): `cheapest(compiled)` adds the metric, the sum of the actions' nominal durations, which an optimal
+engine (`enhsp-opt`) minimises; a plan without a needless step (a move there and back) is then the one found.
+
+    plan = solve(cheapest(compiled), engine="enhsp-opt")
 """
 from __future__ import annotations
 
@@ -109,7 +114,8 @@ class Step:
 
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
                     capabilities: Iterable | None = None, batch: Optional[str] = None,
-                    formalism: str = PDDL21_NUMERIC, goal=None, steps=None) -> Compiled:
+                    formalism: str = PDDL21_NUMERIC, goal=None, steps=None,
+                    assume: Mapping[str, str] | None = None) -> Compiled:
     """The problem of making one unit of `product` (its type AAS environment) reach the goal of `reading` with the
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
@@ -118,7 +124,8 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49). `steps`: the
     product's steps (`goal.product_steps`, plan D49 (2)): a capability that carries out a step becomes one action per step it
     carries out, its requirement subjects bound to that step's requirement and needing the Posts of the steps right before it;
-    the goal, unless `goal` is given, is theirs."""
+    the goal, unless `goal` is given, is theirs. `assume`: PDDL21_NUMERIC, the outcome a OneOf is determinised to
+    instead of its nominal one, OneOf path -> outcome id (D58: the problem a continuation is planned in)."""
     if formalism not in (PDDL21_NUMERIC, FOND):
         raise Refused(f"{formalism}: no such formalism")
     if goal is None and steps is not None:
@@ -126,7 +133,7 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     goals = [goal] if goal is not None else [g for g in reading.goals if batch in (None, g.aas)]
     if len(goals) != 1:
         raise Refused(f"{len(goals)} goals{'' if batch else ' and no batch named'}: the problem needs one")
-    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps).compile(
+    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps, dict(assume or {})).compile(
         list(capabilities) if capabilities is not None else [c for c in reading.capabilities if planned_with(c)], goals[0])
 
 
@@ -178,6 +185,32 @@ def requirement(product: dict, meaning: str, capability_meaning: Optional[str] =
     if value.get("modelType") == "Range":
         return (float(value["min"]), float(value["max"])), path
     return float(value["value"]), path
+
+
+def nominal_cost(capability) -> float:
+    """A capability's cost in the cheapest plan: its nominal Duration (s) where that is a positive number, else 1 (a
+    duration that depends on the state, or none)."""
+    from modplan.execution import model as m
+    d = capability.duration
+    if isinstance(d, m.Literal) and d.type == "number" and float(d.value) > 0:
+        return float(d.value)
+    return 1.0
+
+
+def cheapest(compiled: Compiled) -> Compiled:
+    """``compiled`` with the plan metric (D58): the sum of its actions' nominal costs (``nominal_cost``) to minimise. An
+    action without a capability (FOND's goal actions) costs nothing."""
+    import dataclasses
+    from fractions import Fraction
+    from unified_planning.shortcuts import MinimizeActionCosts, Real
+    problem = compiled.problem.clone()
+    problem.clear_quality_metrics()
+    costs = {}
+    for action in problem.actions:
+        info = compiled.actions.get(action.name)
+        costs[action] = Real(Fraction(str(nominal_cost(info.capability))) if info is not None else Fraction(0))
+    problem.add_quality_metric(MinimizeActionCosts(costs))
+    return dataclasses.replace(compiled, problem=problem)
 
 
 def solve(compiled: Compiled, engine: str = "enhsp") -> list[Step]:
@@ -252,9 +285,11 @@ def _children(element: dict) -> list[dict]:
 
 
 class _Compiler:
-    def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC, steps=None):
+    def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC, steps=None,
+                 assume: Optional[dict] = None):
         from unified_planning import shortcuts as up
         self.up = up
+        self.assume = assume or {}                       # OneOf path -> the outcome id it is determinised to
         self.fond = formalism == FOND
         self.formalism = formalism
         self.domains: dict[str, list[float]] = {}       # FOND: a number's values, ABOVE/BELOW included where capped
@@ -748,6 +783,8 @@ class _Compiler:
         """The outcome a sequential plan assumes: the first (the outcomes are in idShort order) that leaves no value the
         product's goal rejects (D49 (4): a Failed inspection is not planned for, though it sorts first)."""
         from modplan.execution import model as m
+        if one_of.path in self.assume:
+            return next(o for o in one_of.outcomes if o.id == self.assume[one_of.path])
         rejected = {(t.property, t.operand.value) for t in self._rejected}
         return next((o for o in one_of.outcomes if not any(
             isinstance(e, m.Effect) and e.op == "assign" and isinstance(e.operand, m.Literal)

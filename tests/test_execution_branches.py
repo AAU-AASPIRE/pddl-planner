@@ -1,0 +1,64 @@
+"""The cheapest plan with its continuations (D58; pddl_planner.execution.export ``plan_branches``, ``export_branches``,
+``held_briefly``; problem ``cheapest``): the line's unit planned sequentially at the least nominal duration, its holds
+made as brief as the plan allows, and the outcome the plan did not assume (a fill out of tolerance) planned on to the
+unit's rejection, the two joined in one graph whose edges the outcomes guard."""
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from conftest import by_id_short, merged
+
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
+
+
+@pytest.fixture(scope="module")
+def slice_problem(whole_line):
+    from modplan.execution import read
+    from pddl_planner.execution.goal import product_steps, supply_nest
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    line = whole_line
+    reading = read(merged(line))
+    product = by_id_short(line, "Vial2mLAAS")
+    source = supply_nest(reading, product)
+    steps = product_steps(reading, product, delivered=True)
+    compile_with = lambda assume: compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source},  # noqa: E731
+                                                  steps=steps, assume=assume)
+    return compile_with, reading, line
+
+
+def test_the_cheapest_problem_costs_each_action_its_nominal_duration(slice_problem):
+    from pddl_planner.execution.problem import cheapest, nominal_cost
+    compiled = slice_problem[0]({})
+    costed = cheapest(compiled)
+    (metric,) = costed.problem.quality_metrics
+    for action, cost in metric.costs.items():
+        assert float(cost.constant_value()) == nominal_cost(compiled.actions[action.name].capability)
+    assert compiled.problem.quality_metrics == []                       # the compiled problem is left as it was
+
+
+def test_a_release_follows_the_last_use_and_an_occupying_precedes_the_first(slice_problem):
+    from pddl_planner.execution.export import held_briefly, solve_plan
+    from pddl_planner.execution.problem import cheapest
+    compiled = slice_problem[0]({})
+    names = [a.action.name for a in held_briefly(compiled, solve_plan(cheapest(compiled), "enhsp-opt")).actions]
+    assert names.index("FillingModuleAAS_Releasing") == names.index(next(n for n in names if n.startswith("FillingModuleAAS_Filling"))) + 1
+    assert names.index("FillingModuleAAS_Occupying") + 1 == names.index(next(n for n in names if n.startswith("FillingModuleAAS_Filling")))
+
+
+def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_edges(slice_problem):
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    segments = plan_branches(compile_with)
+    assert [s.outcome and s.outcome.id for s in segments] == [None, "OutOfTolerance", "Failed"]
+    assert segments[1].parent == 0 and segments[0].plan.actions[segments[1].guard].action.name.startswith("FillingModuleAAS_Filling")
+    result = export_branches(segments, line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))
+    assert not [f for f in result.findings if f.severity == "error"]
+    after = {(e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
+             for e in result.graph.edges if e.first.endswith("/Filling")}
+    assert {o for _, o in after} == {"InTolerance", "OutOfTolerance"}
+    rejecting = {p for p, o in after if o == "OutOfTolerance"}
+    assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
+    assert sum(p.rsplit("/", 1)[-1].startswith("Scrap") for p in result.graph.processes) == 2   # each rejects the unit

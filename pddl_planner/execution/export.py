@@ -61,6 +61,131 @@ def solve_plan(compiled: Compiled, engine: str = "enhsp"):
     return result.plan
 
 
+def held_briefly(compiled: Compiled, plan):
+    """The plan with every resource held as briefly as the plan allows (D58): each Releasing moved back to right after
+    the last step that needs the resource, each Occupying forward to right before the first. A cheapest plan leaves them
+    anywhere (a release costs as much at the end), but the graph orders every step before or after a guarded one as the
+    plan ran it, so a late release would hold a station past the unit's later steps, and the scheduler with it. A step
+    is moved by swapping it with its neighbour while the plan stays valid (a release never passes a step whose
+    precondition is the occupancy), each move kept only if the whole plan still reaches the goal."""
+    from unified_planning.plans import SequentialPlan
+    from unified_planning.shortcuts import SequentialSimulator
+    problem = compiled.problem
+    actions = list(plan.actions)
+    meaning = lambda a: getattr(compiled.actions.get(a.action.name) and compiled.actions[a.action.name].capability, "meaning", None)
+
+    def valid(sequence) -> bool:
+        with SequentialSimulator(problem) as simulator:
+            state = simulator.get_initial_state()
+            for a in sequence:
+                if not simulator.is_applicable(state, a):
+                    return False
+                state = simulator.apply(state, a)
+            return simulator.is_goal(state)
+
+    def bubble(i: int, step: int) -> None:
+        while 0 <= i + step < len(actions):
+            trial = list(actions)
+            trial[i], trial[i + step] = trial[i + step], trial[i]
+            if not valid(trial):
+                return
+            actions[:] = trial
+            i += step
+
+    for a in [a for a in actions if meaning(a) == RELEASING]:
+        bubble(actions.index(a), -1)
+    for a in reversed([a for a in actions if meaning(a) == OCCUPYING]):
+        bubble(actions.index(a), +1)
+    return SequentialPlan(actions, problem.environment)
+
+
+@dataclass
+class Segment:
+    """A plan of the unit (D58): the cheapest from the start, or a continuation of another segment after one of its
+    guarded steps ended with an outcome the plan did not assume. ``prefix``: the action instances from the unit's start
+    to where this segment starts (the parents' up to and including their guarded steps); ``assume``: the outcomes the
+    problem it is planned in is determinised to (OneOf path -> outcome id)."""
+    compiled: Compiled
+    plan: object
+    parent: Optional[int] = None
+    guard: Optional[int] = None                         # the guarded step's index in the parent's plan
+    outcome: Optional[object] = None                    # the Outcome it continues after
+    assume: dict = field(default_factory=dict)
+    prefix: list = field(default_factory=list)
+
+
+def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> list[Segment]:
+    """The unit's cheapest plan and, for each step of it whose capability has a OneOf, the cheapest continuation after
+    each outcome the plan did not assume, to the same goal (a fill out of tolerance: the unit rejected), recursively to
+    ``depth``; every plan held briefly (``held_briefly``). ``compile_with(assume)``: the line's problem compiled with
+    those outcomes assumed (``compile_problem(..., assume=assume)``). What a sequential planner gives a FOND one's
+    branches with: the expected path first, each other outcome planned where it may happen (D58)."""
+    from modplan.execution import model as m
+    from unified_planning.plans import ActionInstance
+    from unified_planning.engines.sequential_simulator import UPSequentialSimulator
+    from .problem import cheapest
+
+    def solved(compiled):
+        return held_briefly(compiled, solve_plan(cheapest(compiled), engine))
+
+    root = compile_with({})
+    segments, queue = [Segment(root, solved(root))], [(0, depth)]
+    while queue:
+        k, left = queue.pop(0)
+        segment = segments[k]
+        if left == 0:
+            continue
+        actions = list(segment.plan.actions)
+        for i, a in enumerate(actions):
+            info = segment.compiled.actions[a.action.name]
+            oneofs = [t for t in [*info.capability.start, *info.capability.end] if isinstance(t, m.OneOf)]
+            if info.outcome is None or not oneofs:
+                continue
+            if len(oneofs) > 1:
+                raise Refused(f"{info.capability.path}: several OneOfs; their continuations are not yet planned")
+            for outcome in (o for o in oneofs[0].outcomes if o.id != info.outcome.id):
+                assume = {**segment.assume, oneofs[0].path: outcome.id}
+                compiled = compile_with(assume)
+                problem, prefix = compiled.problem, [*segment.prefix, *actions[:i + 1]]
+                simulator = UPSequentialSimulator(problem)
+                state = simulator.get_initial_state()
+                for done in prefix:
+                    again = ActionInstance(problem.action(done.action.name),
+                                           [problem.object(str(p.object())) if p.is_object_exp() else p for p in done.actual_parameters])
+                    if not simulator.is_applicable(state, again):
+                        raise Refused(f"{again}: the plan before {outcome.id} does not replay where it is assumed")
+                    state = simulator.apply(state, again)
+                if simulator.is_goal(state):
+                    continue                            # nothing left to do after it
+                for fluent in list(problem.initial_values):
+                    problem.set_initial_value(fluent, state.get_value(fluent))
+                segments.append(Segment(compiled, solved(compiled), k, i, outcome, assume, prefix))
+                queue.append((len(segments) - 1, left - 1))
+    return segments
+
+
+def export_branches(segments: list[Segment], envs: Sequence[dict], reading, process: dict) -> Exported:
+    """The segments (``plan_branches``) as the Process AAS ``process``'s one graph: each deordered as ``export`` does,
+    a continuation's first steps after its guarded step, the edges guarded by the outcome it continues after. The graph
+    is replayed on the first segment's problem, which follows the assumed outcomes (the continuations are skipped)."""
+    steps, instances, pairs, offset = [], [], [], {}
+    for k, segment in enumerate(segments):
+        found, before = deorder(segment.compiled, segment.plan)
+        # An Occupying after the step the plan ran right before it (the move there): a claim made on arrival, not as
+        # soon as the order allows (D58: a resource held as briefly as the plan allows, in the graph too).
+        before = _closed(before | {(i - 1, i) for i, step in enumerate(found)
+                                   if i > 0 and getattr(step.capability, "meaning", None) == OCCUPYING})
+        base = offset[k] = len(steps)
+        steps += found
+        instances += list(segment.plan.actions)
+        pairs += [(base + i, base + j, g) for i, j, g in _pairs(found, before)]
+        if segment.parent is not None:
+            first = [i for i in range(len(found)) if not any((h, i) in before for h in range(len(found)))]
+            pairs += [(offset[segment.parent] + segment.guard, base + i, segment.outcome.meaning) for i in first]
+    pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
+    return _flat(segments[0].compiled, steps, pairs, list(envs), process, reading, instances)
+
+
 def deorder(compiled: Compiled, plan) -> tuple[list[Step], set[tuple[int, int]]]:
     """The plan's steps and the order their causal links and threats need: (i, j), step i before step j (transitive)."""
     from unified_planning.plans import PlanKind
@@ -562,4 +687,5 @@ def _walk(submodel: dict, parts: Sequence[str]) -> tuple:
     return tuple(keys)
 
 
-__all__ = ["Exported", "deorder", "export", "export_policy", "solve_plan"]
+__all__ = ["Exported", "Segment", "deorder", "export", "export_branches", "export_policy", "held_briefly", "plan_branches",
+           "solve_plan"]
