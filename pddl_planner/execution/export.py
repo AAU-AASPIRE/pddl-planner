@@ -36,7 +36,7 @@ from aas_model.constants import LAB
 from .problem import GOAL_ACTION, TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
-OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
+OCCUPYING, RELEASING, TRANSPORTING = f"{LAB}Occupying", f"{LAB}Releasing", f"{LAB}Transporting"     # named after their resource too: one per resource
 STRUCTURE = "ProcessStructure"
 
 
@@ -67,12 +67,28 @@ def held_briefly(compiled: Compiled, plan):
     anywhere (a release costs as much at the end), but the graph orders every step before or after a guarded one as the
     plan ran it, so a late release would hold a station past the unit's later steps, and the scheduler with it. A step
     is moved by swapping it with its neighbour while the plan stays valid (a release never passes a step whose
-    precondition is the occupancy), each move kept only if the whole plan still reaches the goal."""
+    precondition is the occupancy), each move kept only if the whole plan still reaches the goal. A station's place is
+    its own while it is held (17 Dec, three shuttles on the table): an Occupying stays before the move into one of the
+    resource's places, a Releasing after the move out of it, so no two shuttles head for one point."""
     from unified_planning.plans import SequentialPlan
     from unified_planning.shortcuts import SequentialSimulator
     problem = compiled.problem
     actions = list(plan.actions)
     meaning = lambda a: getattr(compiled.actions.get(a.action.name) and compiled.actions[a.action.name].capability, "meaning", None)
+
+    def resource(a) -> Optional[str]:
+        """The resource an Occupying or Releasing is of: its fixed subject that is an AAS (no element)."""
+        from modplan.execution import model as m
+        info = compiled.actions.get(a.action.name)
+        return next((s.target for s in getattr(info.capability, "subjects", ()) if isinstance(s, m.FixedSubject)
+                     and "#" not in s.target), None) if info is not None else None
+
+    def touches(a, aas: Optional[str]) -> bool:
+        """Whether ``a`` is a move from or to a place of ``aas`` (a parameter that is one of its elements)."""
+        if aas is None or meaning(a) not in (TRANSPORTING,):
+            return False
+        return any(compiled.objects.get(str(p.object()) if p.is_object_exp() else "", "").startswith(aas + "/")
+                   for p in a.actual_parameters)
 
     def valid(sequence) -> bool:
         with SequentialSimulator(problem) as simulator:
@@ -84,7 +100,8 @@ def held_briefly(compiled: Compiled, plan):
             return simulator.is_goal(state)
 
     def bubble(i: int, step: int) -> None:
-        while 0 <= i + step < len(actions):
+        held = resource(actions[i])
+        while 0 <= i + step < len(actions) and not touches(actions[i + step], held):
             trial = list(actions)
             trial[i], trial[i + step] = trial[i + step], trial[i]
             if not valid(trial):
@@ -96,6 +113,15 @@ def held_briefly(compiled: Compiled, plan):
         bubble(actions.index(a), -1)
     for a in reversed([a for a in actions if meaning(a) == OCCUPYING]):
         bubble(actions.index(a), +1)
+    # An Occupying the plan ran after the move into its resource's place: moved to right before that move, where the
+    # plan stays valid (an Occupying that hands the unit over needs the shuttle there, and stays).
+    for a in [a for a in actions if meaning(a) == OCCUPYING]:
+        i, held = actions.index(a), resource(a)
+        into = next((j for j in range(i - 1, -1, -1) if touches(actions[j], held)), None)
+        if into is not None:
+            trial = actions[:into] + [a] + [x for x in actions[into:] if x is not a]
+            if valid(trial):
+                actions[:] = trial
     return SequentialPlan(actions, problem.environment)
 
 
@@ -171,10 +197,12 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
     steps, instances, pairs, offset = [], [], [], {}
     for k, segment in enumerate(segments):
         found, before = deorder(segment.compiled, segment.plan)
-        # An Occupying after the step the plan ran right before it (the move there): a claim made on arrival, not as
-        # soon as the order allows (D58: a resource held as briefly as the plan allows, in the graph too).
-        before = _closed(before | {(i - 1, i) for i, step in enumerate(found)
-                                   if i > 0 and getattr(step.capability, "meaning", None) == OCCUPYING})
+        # An Occupying between the steps the plan ran around it (before the move in), a Releasing after the step before
+        # it (the move out): a claim made when the unit is about to come, not as soon as the order allows, and the
+        # place held until the shuttle has left it (D58: a resource held as briefly as the plan allows, in the graph too).
+        kinds = [getattr(step.capability, "meaning", None) for step in found]
+        before = _closed(before | {(i - 1, i) for i, kind in enumerate(kinds) if i > 0 and kind in (OCCUPYING, RELEASING)}
+                         | {(i, i + 1) for i, kind in enumerate(kinds) if i + 1 < len(found) and kind == OCCUPYING})
         base = offset[k] = len(steps)
         steps += found
         instances += list(segment.plan.actions)
