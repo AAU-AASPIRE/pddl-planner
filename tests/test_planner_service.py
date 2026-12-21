@@ -94,8 +94,8 @@ class PlannerServiceTests(unittest.TestCase):
             planning_artifacts={"behavior_tree_xml": "/tmp/behavior_tree.xml"},
             capabilities=[
                 {
-                    "Name": "Dispensing",
-                    "SemanticId": "https://example/Capability/Dispensing",
+                    "Name": "Filling",
+                    "SemanticId": "https://example/Capability/Filling",
                     "Resources": {"dispensingStation": "https://example/aas/dispensing"},
                 }
             ],
@@ -255,8 +255,8 @@ class PlannerServiceTests(unittest.TestCase):
 
         capabilities = [
             SimpleNamespace(
-                name="Dispensing",
-                semantic_id="https://example/Capability/Dispensing",
+                name="Filling",
+                semantic_id="https://example/Capability/Filling",
                 resources={"dispensingStation": "https://example/aas/dispensing"},
             )
         ]
@@ -310,7 +310,7 @@ class PlannerServiceTests(unittest.TestCase):
         self.assertEqual(result.planner_mode, "policy")
         self.assertEqual(result.planner_backend, "pr2-direct")
         self.assertEqual(result.solver_status, "SOLVED_POLICY")
-        self.assertEqual(result.capabilities[0]["Name"], "Dispensing")
+        self.assertEqual(result.capabilities[0]["Name"], "Filling")
 
         generate_args = service.process_generator.generate_process_aas_bundle.call_args.args
         self.assertEqual(generate_args[0], capabilities)

@@ -161,7 +161,7 @@ def test_an_action_that_carries_out_a_step_knows_it_and_the_others_do_not(settin
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     compiled = _with_steps(setting, {"Filling"}, PDDL21_NUMERIC)
     steps = {name.rsplit("_", 1)[-1]: info.step for name, info in compiled.actions.items()}
-    assert steps["Filling"] == "Filling" and steps["Unloading"] is None and steps["Scrap"] is None
+    assert steps["Filling"] == "Filling" and steps["Unloading"] is None and steps["Rejecting"] is None
 
 
 def test_a_step_needs_the_posts_of_the_step_before_it(setting):
@@ -184,22 +184,22 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
 
 @needs_pr2
 def test_a_unit_out_of_tolerance_is_never_stoppered(setting):
-    """Filling, then Stoppering only in tolerance: out of it the only way is Scrap."""
+    """Filling, then Stoppering only in tolerance: out of it the only way is Rejecting."""
     from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
     compiled = _with_steps(setting, {"Filling", "Stoppering"}, FOND, extra=[_stoppering(setting)])
     policy = solve_policy(compiled)
     assert policy.is_strong_cyclic
     used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "Stoppering", "Scrap"} <= used
+    assert {"Filling", "Stoppering", "Rejecting"} <= used
 
 
 def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
-    """The station's Scrap states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
+    """The station's Rejecting states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
     other than InTolerance, of those the line can leave it with."""
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     for compiled in (_compiled(setting, None, PDDL21_NUMERIC), _with_steps(setting, {"Filling"}, PDDL21_NUMERIC)):
-        (scrap,) = [a for a in compiled.problem.actions if a.name.endswith("_Scrap")]
+        (scrap,) = [a for a in compiled.problem.actions if a.name.endswith("_Rejecting")]
         needs = " ".join(str(p) for p in scrap.preconditions).lower()
         assert "fillresult" in needs and "outoftolerance" in needs and "intolerance)" not in needs
 
@@ -221,7 +221,7 @@ def test_a_goal_that_classifies_nothing_rejects_no_unit(setting):
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     reading, _, product, _, _ = setting
     compiled = _compiled(setting, product_goal(reading, product, steps={"Capping"}), PDDL21_NUMERIC)
-    assert not [a for a in compiled.problem.actions if "Scrap" in a.name]
+    assert not [a for a in compiled.problem.actions if "Rejecting" in a.name]
 
 
 def test_a_step_that_changes_nothing_after_the_steps_before_it_is_refused(setting):
@@ -314,7 +314,7 @@ def _whole(whole, formalism):
 def test_the_whole_line_rejects_a_unit_out_of_tolerance_or_failed_and_nothing_else(whole):
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     compiled = _whole(whole, PDDL21_NUMERIC)
-    scraps = {n.rsplit("_", 1)[-1]: a for n, a in ((a.name, a) for a in compiled.problem.actions) if "_Scrap" in n}
+    scraps = {n.rsplit("_", 1)[-1]: a for n, a in ((a.name, a) for a in compiled.problem.actions) if "_Rejecting" in n}
     assert set(scraps) == {"OutOfTolerance", "Failed"}
     assert "inspectionresult" in " ".join(str(p) for p in scraps["Failed"].preconditions).lower()
     steps = {info.step for info in compiled.actions.values()}
@@ -330,7 +330,7 @@ def test_the_whole_line_plans_its_steps_in_order_on_their_nominal_outcomes(whole
     compiled = _whole(whole, PDDL21_NUMERIC)
     done = [compiled.actions[a.action.name].step for a in solve_plan(compiled).actions]
     assert [s for s in done if s] == ["Filling", "Stoppering", "Capping", "Inspection"]
-    assert not any("Scrap" in str(a.action.name) for a in solve_plan(compiled).actions)
+    assert not any("Rejecting" in str(a.action.name) for a in solve_plan(compiled).actions)
 
 
 @needs_pr2
@@ -340,7 +340,7 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
     assert policy.is_strong_cyclic
     used = {r.action_instance.action.name.split("AAS_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "Stoppering", "Capping", "Capture", "Scrap_if_OutOfTolerance", "Scrap_if_Failed"} <= used
+    assert {"Filling", "Stoppering", "Capping", "Inspection", "Rejecting_if_OutOfTolerance", "Rejecting_if_Failed"} <= used
 
 
 def _short(path: str) -> str:
@@ -352,7 +352,7 @@ def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
     """Plan D54 (with D52 (2), (3)): the Process AAS made from the product has a process per step; the process that carries
     a step out takes it over (its Refines), every other one is the line's, beside it. On the order's finished goal (D51
     (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and the shuttle is released
-    only once Unloading or Scrap has taken the unit off it (plan D61: Occupying moves nothing). Filling's and Capture's outcomes guard the edges after them, each
+    only once Unloading or Rejecting has taken the unit off it (plan D61: Occupying moves nothing). Filling's and Inspection's outcomes guard the edges after them, each
     station claimed as soon as Filling has ended in tolerance."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
@@ -367,20 +367,20 @@ def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
     assert exported.findings == () and exported.replayed > 0
     graph = exported.graph
     assert {_short(p): n.refines.rsplit(".", 1)[-1] for p, n in graph.processes.items() if n.refines} == {
-        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Capture": "Step_0003"}
+        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Inspection": "Step_0003"}
     guarded = {(_short(e.first), _short(e.second), _short(e.outcome)) for e in graph.edges if e.guarded}
     assert guarded == {("Filling", second, "InTolerance") for second in (
         "MoveToPosition_4", "Occupying_StopperingStation", "Occupying_CappingStation", "Occupying_InspectionStation",
         "Releasing_FillingModule")} | {
         ("Filling", "MoveToPosition_10", "OutOfTolerance"), ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
         ("Filling", "Occupying_UnloadingStation", "OutOfTolerance"),
-        ("Capture", "MoveToPosition_11", "Failed"), ("Capture", "Releasing_InspectionStation", "Failed"),
-        ("Capture", "Occupying_UnloadingStation_2", "Failed"),
-        ("Capture", "MoveToPosition_12", "Passed"), ("Capture", "Releasing_InspectionStation_2", "Passed"),
-        ("Capture", "Occupying_UnloadingStation_3", "Passed")}
+        ("Inspection", "MoveToPosition_11", "Failed"), ("Inspection", "Releasing_InspectionStation", "Failed"),
+        ("Inspection", "Occupying_UnloadingStation_2", "Failed"),
+        ("Inspection", "MoveToPosition_12", "Passed"), ("Inspection", "Releasing_InspectionStation_2", "Passed"),
+        ("Inspection", "Occupying_UnloadingStation_3", "Passed")}
     assert not [p for p in graph.processes if "Stoppering_" in _short(p)]                          # no detour
     shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_planarTableShuttle1" in e.second}
-    assert len(shuttle_released) == 3 and all(f.startswith(("Unloading", "Scrap")) for f in shuttle_released.values())
+    assert len(shuttle_released) == 3 and all(f.startswith(("Unloading", "Rejecting")) for f in shuttle_released.values())
     assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingStation")} == {
         "Occupying_LoadingStation": "Loading"}
 
@@ -402,10 +402,10 @@ def test_the_whole_lines_plan_is_flat_and_orders_the_steps(whole):
     assert exported.findings == () and exported.replayed > 0
     graph = exported.graph
     refined = {_short(p) for p, n in graph.processes.items() if n.refines}
-    assert refined == {"Filling", "Stoppering", "Capping", "Capture"}
+    assert refined == {"Filling", "Stoppering", "Capping", "Inspection"}
     s = lambda name: f"{graph.name}/Processes/{name}"
     assert graph.before(s("Filling"), s("Stoppering")) and graph.before(s("Stoppering"), s("Capping"))
-    assert graph.before(s("Capping"), s("Capture"))
+    assert graph.before(s("Capping"), s("Inspection"))
 
 
 def test_a_finished_unit_is_delivered_and_starts_in_the_supply_nest_holding_its_material(whole_line):

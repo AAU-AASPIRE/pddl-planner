@@ -7,7 +7,7 @@ InTolerance``, ``Stoppered``, ...); the reader reads it as a capability's (``rea
 earlier one (partial, then full stoppering): the goal is the state the Posts reach, not their conjunction.
 
 With ``delivered`` (plan D57) "finished" also says the unit left the line: (the Posts and delivered, which only the
-unloading station's Unloading into one of its delivery nests makes true) or rejected (which only Scrap, into a rejection
+unloading station's Unloading into one of its delivery nests makes true) or rejected (which only Rejecting, into a rejection
 nest, does). No order names a nest: the stations own theirs, and a unit starts in the supply nest that holds the material
 the product's bill of material names (``supply_nest(reading, product)``).
 
@@ -137,7 +137,7 @@ def product_steps(reading, product: dict, others: Iterable[dict] = (), steps: Op
     """The steps of a unit of ``product`` (its AAS environment; ``others``: the AASs a ``call`` node's sequence may be in) and
     its goal: every step's Post in the sequence's order, or the unit rejected. ``steps``: only the steps with these NodeIds
     (the others are left out, and so is what they would leave). ``delivered``: a finished unit has also left the line into a
-    delivery nest (D57); a rejected one is in a rejection nest anyway, as only Scrap rejects. Refused: a step whose required capability has no Post, or
+    delivery nest (D57); a rejected one is in a rejection nest anyway, as only Rejecting rejects. Refused: a step whose required capability has no Post, or
     whose Post is no different from the state the steps before it leave; a Post term that is no relation on the unit."""
     from modplan.execution import model as m
 

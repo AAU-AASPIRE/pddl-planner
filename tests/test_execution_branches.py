@@ -61,4 +61,4 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
     assert {o for _, o in after} == {"InTolerance", "OutOfTolerance"}
     rejecting = {p for p, o in after if o == "OutOfTolerance"}
     assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
-    assert sum(p.rsplit("/", 1)[-1].startswith("Scrap") for p in result.graph.processes) == 2   # each rejects the unit
+    assert sum(p.rsplit("/", 1)[-1].startswith("Rejecting") for p in result.graph.processes) == 2   # each rejects the unit

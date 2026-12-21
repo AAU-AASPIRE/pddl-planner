@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BT_FIXTURE = ROOT / "bt-controller" / "tests" / "fixtures" / "filling_module.json"
 FILLING = "CapabilityDescription/OfferedCapabilities/Filling"
 # What bt-controller's test_capability expects of the fixture's Filling Call (the hash it pins).
-PINNED = "d88a161768142d07247576cd2fa8b9e6e9348b55840ef724fa1a2b9285b97fb1"
+PINNED = "9c9a26b120bb28871d63b527f57594a144fc5ae5b5e10e7cbf2d251835ad2181"
 
 
 

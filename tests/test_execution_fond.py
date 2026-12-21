@@ -146,7 +146,7 @@ def test_the_good_or_rejected_goal_becomes_goal_actions(setting):
 @needs_pr2
 def test_without_rejecting_there_is_no_strong_policy(setting):
     from pddl_planner.execution.problem import FOND, solve_policy
-    recovery = ("Scrap",)
+    recovery = ("Rejecting",)
     reading, line, product, initial, batch = setting
     from pddl_planner.execution.problem import compile_problem, planned_with
     capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith(recovery)]
@@ -162,7 +162,7 @@ def test_a_unit_out_of_tolerance_is_rejected_at_once(setting):
     assert policy.is_strong_cyclic
     used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "Scrap", "Unloading"} <= used and "ToppingUp" not in used
+    assert {"Filling", "Rejecting", "Unloading"} <= used and "ToppingUp" not in used
 
 
 def test_determinised_each_oneof_takes_its_own_first_outcome(setting):
@@ -201,10 +201,10 @@ def _order(graph):
 
 @needs_pr2
 def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_graph):
-    """Filling branches two ways, in tolerance to unloading, out of it to Scrap; on each branch the shuttle is released
-    once Unloading or Scrap has taken the vial off it (plan D61); no goal action is a leaf."""
+    """Filling branches two ways, in tolerance to unloading, out of it to Rejecting; on each branch the shuttle is released
+    once Unloading or Rejecting has taken the vial off it (plan D61); no goal action is a leaf."""
     assert policy_graph.findings == ()
-    assert _order(policy_graph.graph) == [
+    assert _order(policy_graph.graph) == sorted([
         ("Filling", "MoveToPosition_3", "InTolerance"),
         ("Filling", "MoveToPosition_4", "OutOfTolerance"),
         ("Filling", "Occupying_UnloadingStation", "InTolerance"),
@@ -214,20 +214,20 @@ def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_gr
         ("MoveToPosition", "MoveToPosition_2", None),
         ("MoveToPosition_2", "Filling", None),
         ("MoveToPosition_3", "Unloading", None),
-        ("MoveToPosition_4", "Scrap", None),
+        ("MoveToPosition_4", "Rejecting", None),
         ("Occupying_FillingModule", "Filling", None),
         ("Occupying_UnloadingStation", "Unloading", None),
-        ("Occupying_UnloadingStation_2", "Scrap", None),
+        ("Occupying_UnloadingStation_2", "Rejecting", None),
         ("Occupying_planarTableShuttle1", "MoveToPosition", None),
         ("Releasing_FillingModule", "Unloading", None),
-        ("Releasing_FillingModule_2", "Scrap", None),
-        ("Scrap", "Releasing_UnloadingStation_2", None),
-        ("Scrap", "Releasing_planarTableShuttle1_2", None),
+        ("Releasing_FillingModule_2", "Rejecting", None),
+        ("Rejecting", "Releasing_UnloadingStation_2", None),
+        ("Rejecting", "Releasing_planarTableShuttle1_2", None),
         ("Unloading", "Releasing_UnloadingStation", None),
-        ("Unloading", "Releasing_planarTableShuttle1", None)]
+        ("Unloading", "Releasing_planarTableShuttle1", None)])
     steps = policy_graph.steps
     assert all(not s.action.startswith("reach_goal_") for s in steps.values())
-    scrap = next(s for p, s in steps.items() if p.endswith("/Scrap"))
+    scrap = next(s for p, s in steps.items() if p.endswith("/Rejecting"))
     assert scrap.capability.meaning == LAB + "Rejecting"
 
 
@@ -237,7 +237,7 @@ def test_a_policy_that_loops_is_refused_until_repeat_until_is_written(setting, l
     from pddl_planner.execution.export import export_policy
     from pddl_planner.execution.problem import FOND, Refused, compile_problem, planned_with, solve_policy
     reading, _, product, initial, batch = setting
-    capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith("Scrap")]
+    capabilities = [c for c in reading.capabilities if planned_with(c) and not c.path.endswith("Rejecting")]
     loop = rejecting(setting)
     compiled = compile_problem(reading, line, product, initial, capabilities=[*capabilities, loop], batch=batch,
                                formalism=FOND)
@@ -252,7 +252,7 @@ def test_the_goal_reached_is_cleared_by_each_step_that_changes_what_a_disjunct_r
     compiled = compile_(setting, FOND)
     clearing = sorted(a.name for a in compiled.problem.actions
                       if any(e.fluent.fluent().name == "goal_reached_0" and e.value.is_false() for e in a.effects))
-    assert clearing and all(n.endswith(("Filling", "Scrap", "Unloading")) for n in clearing), clearing
+    assert clearing and all(n.endswith(("Filling", "Rejecting", "Unloading")) for n in clearing), clearing
     assert "FillingModuleAAS_Filling" in clearing
 
 

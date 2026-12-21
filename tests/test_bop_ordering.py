@@ -106,7 +106,7 @@ class BoPOrderingTests(unittest.TestCase):
         bop_config = {
             "Processes": [
                 {
-                    "Dispensing": {
+                    "Filling": {
                         "step": 1,
                         "semantic_id": "http://www.w3id.org/aau-ra/cssx#DispensingCapability",
                     }
@@ -241,7 +241,7 @@ class BoPOrderingTests(unittest.TestCase):
                     "key": "Inspection",
                     "semantic_id": "http://www.w3id.org/aau-ra/cssx#DispensingSkill",
                     "semantic_ids": ["http://www.w3id.org/aau-ra/cssx#DispensingSkill"],
-                    "skill_target": "Capture",
+                    "skill_target": "Inspection",
                     "parameters": [self._product_parameter()],
                     "preconditions": [],
                     "effects": [],
@@ -252,7 +252,7 @@ class BoPOrderingTests(unittest.TestCase):
                     "key": "Anything",
                     "semantic_id": "http://www.w3id.org/aau-ra/cssx#QualityControlCapability",
                     "semantic_ids": ["http://www.w3id.org/aau-ra/cssx#QualityControlCapability"],
-                    "skill_target": "Capture",
+                    "skill_target": "Inspection",
                     "parameters": [self._product_parameter()],
                     "preconditions": [],
                     "effects": [],
@@ -463,7 +463,7 @@ class BoPOrderingTests(unittest.TestCase):
         self.assertEqual(failure.get("op"), "not")
 
     def test_step_done_unconditional_when_deterministic_positive_present(self):
-        """Capture-style action: oneof sits next to a deterministic positive effect."""
+        """Inspection-style action: oneof sits next to a deterministic positive effect."""
         captured_atom = {"kind": "atom", "fluent": "captured", "params": []}
         qok_atom = {"kind": "atom", "fluent": "qualityok", "params": []}
         effects = [
