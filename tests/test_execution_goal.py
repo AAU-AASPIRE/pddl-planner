@@ -352,7 +352,7 @@ def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
     """Plan D54 (with D52 (2), (3)): the Process AAS made from the product has a process per step; the process that carries
     a step out takes it over (its Refines), every other one is the line's, beside it. On the order's finished goal (D51
     (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and the shuttle is released
-    only once the unloading station has the unit. Filling's and Capture's outcomes guard the edges after them, each
+    only once Unloading or Scrap has taken the unit off it (plan D61: Occupying moves nothing). Filling's and Capture's outcomes guard the edges after them, each
     station claimed as soon as Filling has ended in tolerance."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
@@ -373,11 +373,14 @@ def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
         "MoveToPosition_4", "Occupying_StopperingStation", "Occupying_CappingStation", "Occupying_InspectionStation",
         "Releasing_FillingModule")} | {
         ("Filling", "MoveToPosition_10", "OutOfTolerance"), ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
+        ("Filling", "Occupying_UnloadingStation", "OutOfTolerance"),
         ("Capture", "MoveToPosition_11", "Failed"), ("Capture", "Releasing_InspectionStation", "Failed"),
-        ("Capture", "MoveToPosition_12", "Passed"), ("Capture", "Releasing_InspectionStation_2", "Passed")}
+        ("Capture", "Occupying_UnloadingStation_2", "Failed"),
+        ("Capture", "MoveToPosition_12", "Passed"), ("Capture", "Releasing_InspectionStation_2", "Passed"),
+        ("Capture", "Occupying_UnloadingStation_3", "Passed")}
     assert not [p for p in graph.processes if "Stoppering_" in _short(p)]                          # no detour
     shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_planarTableShuttle1" in e.second}
-    assert len(shuttle_released) == 3 and all(f.startswith("Occupying_UnloadingStation") for f in shuttle_released.values())
+    assert len(shuttle_released) == 3 and all(f.startswith(("Unloading", "Scrap")) for f in shuttle_released.values())
     assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingStation")} == {
         "Occupying_LoadingStation": "Loading"}
 

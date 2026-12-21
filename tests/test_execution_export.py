@@ -41,22 +41,23 @@ def test_every_step_is_a_process_occupying_and_releasing_included(exported):
                       "Releasing_planarTableShuttle1"}
 
 
-def test_the_order_is_the_plans_and_the_hand_over_overlaps(exported):
-    """The shuttle is released once the station has taken the vial, not after Unloading: the two resources are held
-    overlapping, as the plan has it. Filling's assumed outcome guards the edges after it. The shuttle keeps the vial
-    until then and brings it to the unloading station's processing point, where its robot takes it (12-15)."""
+def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(exported):
+    """The shuttle is released once Unloading has taken the vial off it (plan D61: occupying the unloading station moves
+    nothing). Filling's assumed outcome guards the edges after it. The shuttle keeps the vial until then and brings it to
+    the unloading station's processing point, where Unloading's robot takes it."""
     result, _, _ = exported
     assert _order(result.graph) == [
         ("Filling", "MoveToPosition_2", "InTolerance"),
+        ("Filling", "Occupying_UnloadingStation", "InTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("MoveToPosition", "Filling", None),
-        ("MoveToPosition_2", "Occupying_UnloadingStation", None),
+        ("MoveToPosition_2", "Unloading", None),
         ("Occupying_FillingModule", "Filling", None),
-        ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
         ("Occupying_UnloadingStation", "Unloading", None),
         ("Occupying_planarTableShuttle1", "MoveToPosition", None),
-        ("Releasing_FillingModule", "Occupying_UnloadingStation", None),
-        ("Unloading", "Releasing_UnloadingStation", None)]
+        ("Releasing_FillingModule", "Unloading", None),
+        ("Unloading", "Releasing_UnloadingStation", None),
+        ("Unloading", "Releasing_planarTableShuttle1", None)]
 
 
 def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):

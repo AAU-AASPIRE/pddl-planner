@@ -201,27 +201,30 @@ def _order(graph):
 
 @needs_pr2
 def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_graph):
-    """Filling branches two ways, in tolerance to unloading, out of it to Scrap; each branch keeps its hand-over
-    overlapping; no goal action is a leaf."""
+    """Filling branches two ways, in tolerance to unloading, out of it to Scrap; on each branch the shuttle is released
+    once Unloading or Scrap has taken the vial off it (plan D61); no goal action is a leaf."""
     assert policy_graph.findings == ()
     assert _order(policy_graph.graph) == [
-        ("Filling", "MoveToPosition_2", "InTolerance"),
-        ("Filling", "MoveToPosition_3", "OutOfTolerance"),
+        ("Filling", "MoveToPosition_3", "InTolerance"),
+        ("Filling", "MoveToPosition_4", "OutOfTolerance"),
+        ("Filling", "Occupying_UnloadingStation", "InTolerance"),
+        ("Filling", "Occupying_UnloadingStation_2", "OutOfTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
-        ("MoveToPosition", "Filling", None),
-        ("MoveToPosition_2", "Occupying_UnloadingStation", None),
-        ("MoveToPosition_3", "Occupying_UnloadingStation_2", None),
+        ("MoveToPosition", "MoveToPosition_2", None),
+        ("MoveToPosition_2", "Filling", None),
+        ("MoveToPosition_3", "Unloading", None),
+        ("MoveToPosition_4", "Scrap", None),
         ("Occupying_FillingModule", "Filling", None),
-        ("Occupying_UnloadingStation", "Releasing_planarTableShuttle1", None),
         ("Occupying_UnloadingStation", "Unloading", None),
-        ("Occupying_UnloadingStation_2", "Releasing_planarTableShuttle1_2", None),
         ("Occupying_UnloadingStation_2", "Scrap", None),
         ("Occupying_planarTableShuttle1", "MoveToPosition", None),
-        ("Releasing_FillingModule", "Occupying_UnloadingStation", None),
-        ("Releasing_FillingModule_2", "Occupying_UnloadingStation_2", None),
+        ("Releasing_FillingModule", "Unloading", None),
+        ("Releasing_FillingModule_2", "Scrap", None),
         ("Scrap", "Releasing_UnloadingStation_2", None),
-        ("Unloading", "Releasing_UnloadingStation", None)]
+        ("Scrap", "Releasing_planarTableShuttle1_2", None),
+        ("Unloading", "Releasing_UnloadingStation", None),
+        ("Unloading", "Releasing_planarTableShuttle1", None)]
     steps = policy_graph.steps
     assert all(not s.action.startswith("reach_goal_") for s in steps.values())
     scrap = next(s for p, s in steps.items() if p.endswith("/Scrap"))
