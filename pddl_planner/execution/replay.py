@@ -3,34 +3,30 @@
 From the unit's initial state, the graph (flat, D54) runs as section 17.2 has it: a process is ready when every edge into
 it is decided; it runs if one of them is true (or it has none), else it is skipped; an edge is true when its first
 process succeeded and its guard holds (an Outcome guard: first ended with that outcome). Every process runs its action
-instance atomically, in **every order** the graph leaves open and on **every outcome** of a OneOf (a determinised action
-on the one it was determinised to). The replay refuses a process whose precondition does not hold when it may run, a unit
-stuck with processes waiting, and a graph that ends without the goal (the goal actions of a disjunctive goal applied
-first). Processes overlapping in time are taken one after the other: what the graph runs in parallel must not interfere
+instance atomically, in **every order** the graph leaves open (an action determinised on a OneOf's outcome ends with the
+one it was determinised to). The replay refuses a process whose precondition does not hold when it may run, a unit
+stuck with processes waiting, and a graph that ends without the goal. Processes overlapping in time are taken one after the other: what the graph runs in parallel must not interfere
 in either order, which every order checks.
 
-A FOND problem is replayed on its true atoms (as the export follows the policy), a numeric one with unified planning's
-sequential simulator. Not yet: condition guards (the exporter writes none).
+The problem is replayed with unified planning's sequential simulator. Not yet: condition guards (the exporter writes none).
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from .problem import GOAL_ACTION, Compiled, Refused
+from .problem import Compiled, Refused
 
 LIMIT = 200_000                                         # configurations: the orders of a unit's graph, not of a batch
 
 
-def replay(compiled: Compiled, graph, instances: dict, propositional: bool) -> int:
+def replay(compiled: Compiled, graph, instances: dict) -> int:
     """Replay ``graph`` (modplan's Graph) whose processes run ``instances`` (process path -> the plan's ActionInstance) on
     ``compiled.problem``; the configurations it went through. Refused where the graph does not reach the goal."""
     for edge in graph.edges:
         if edge.condition is not None:
             raise Refused(f"{edge.path}: condition guards are not yet replayed")
-    world = _Atoms(compiled) if propositional else _Simulated(compiled)
-    outcomes = {path: {o.id: o.meaning for t in compiled.actions[a.action.name].oneofs for o in t.outcomes}
-                for path, a in instances.items()}
+    world = _Simulated(compiled)
     assumed = {path: getattr(compiled.actions[a.action.name].outcome, "meaning", None) for path, a in instances.items()}
     into: dict[str, list] = {}
     for edge in graph.edges:
@@ -53,9 +49,9 @@ def replay(compiled: Compiled, graph, instances: dict, propositional: bool) -> i
         if not ready:
             raise Refused(f"the graph is stuck with processes waiting after {_run(ended)}")
         for path in ready:
-            for label, after in world.apply(instances[path], state, path):
+            for _, after in world.apply(instances[path], state, path):
                 stack.append((after, tuple({**status, path: "done"}.items()),
-                              tuple({**ended, path: outcomes[path].get(label) if label else assumed[path]}.items())))
+                              tuple({**ended, path: assumed[path]}.items())))
     return len(seen)
 
 
@@ -85,44 +81,8 @@ def _run(ended: dict) -> str:
     return ", ".join(f"{p.rsplit('/', 1)[-1]}{'=' + o.rsplit('/', 1)[-1] if o else ''}" for p, o in ended.items()) or "nothing"
 
 
-class _Atoms:
-    """A FOND problem's states: its true atoms."""
-
-    def __init__(self, compiled: Compiled):
-        self.problem = compiled.problem
-        em = self.problem.environment.expression_manager
-        self.goal_expr = em.And(*self.problem.goals)
-        self.reaching = [a for a in self.problem.actions if a.name.startswith(GOAL_ACTION)]
-
-    def initial(self):
-        return frozenset(f for f, v in self.problem.initial_values.items() if v.is_true())
-
-    def key(self, state):
-        return state
-
-    def apply(self, instance, state, path: str) -> list:
-        from .export import _successors
-        try:
-            return _successors(self.problem, instance, state)
-        except Refused as refused:
-            raise Refused(f"{path}: {refused}") from None
-
-    def goal(self, state) -> bool:
-        from unified_planning.plans import ActionInstance
-        from .export import _successors, _value
-        for _ in range(len(self.reaching) + 1):
-            if _value(self.goal_expr, state):
-                return True
-            usable = [a for a in self.reaching if all(_value(c, state) for c in a.preconditions)
-                      and any(e.fluent not in state for e in a.effects)]      # each term's once
-            if not usable:
-                return False
-            ((_, state),) = _successors(self.problem, ActionInstance(usable[0]), state)
-        return _value(self.goal_expr, state)
-
-
 class _Simulated:
-    """A deterministic (numeric) problem's states, as unified planning's sequential simulator has them."""
+    """The problem's states, as unified planning's sequential simulator has them."""
 
     def __init__(self, compiled: Compiled):
         from unified_planning.engines.sequential_simulator import UPSequentialSimulator

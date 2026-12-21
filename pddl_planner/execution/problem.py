@@ -1,7 +1,7 @@
 """The line's planning problem on the execution model (phase 6, plan 4.7): the reading of every AAS taking part
 (aaspire-tools' `modplan.execution`) compiled into a unified-planning `Problem`, with what it relaxed (the LossReport).
 
-The first formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capability is one instantaneous action.
+The formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capability is one instantaneous action.
 
 - **Objects.** The unit (`unit`, its IRI is the tree's blackboard key `{unit}`), every AAS a capability names as a fixed
   subject, every place (a coordinate whose supplemental semanticId is a place kind, as `lab:ProcessingPoint`), and the
@@ -13,19 +13,9 @@ The first formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every ca
 - **Actions.** One per capability a line plans with: offered and module-control capabilities and transport. Its
   run-time subjects are its parameters; fixed subjects and the product's requirements are constants.
 - **Relaxed and monitored** (never dropped): invariants become preconditions, durations and During effects go, a
-  `OneOf` is determinised to its nominal outcome (the first that leaves no value the product's goal rejects), a value only the call gives (an output, a `measured` effect) is not
-  planned with. Each is a `Loss` the tree covers at run time.
-
-The second is FOND (`formalism=FOND`, D47, plan 4.14 step 6d), for PR2, which is propositional: each `OneOf` is a
-nondeterministic effect, its outcomes labelled by their ids; a number is a finite domain, `fluent(subject, value)` over
-the values the problem compares it with, assigns and starts from, closed under its increases (or decreases), rounded to
-`DECIMALS`. A fluent that only increases is capped by an absorbing `above` value past the largest of them (only
-decreases: `below`), exact for every comparison with those values. Refused: a number that both increases and decreases
-(its values never close), one compared with another fluent, two changes to one number in one outcome (they would not add
-up), more than `DOMAIN_LIMIT` values. A number nothing compares or sets (a measured FillWeight) is not planned with. A
-goal that holds an `Or` (the unit good, or rejected) is a fresh `goal_reached` fact with one action per disjunct
-(`reach_goal_<k>_<i>`, no capability: an exporter skips them) that every action changing what a disjunct reads clears, since PR2's translator
-does not take disjunctive goals.
+  `OneOf` is determinised to its nominal outcome (the first that leaves no value the product's goal rejects, or the one `assume` names:
+  all-outcome determinisation, replanned on the outcome that occurred, D58), a value only the call gives (an output, a
+  `measured` effect) is not planned with. Each is a `Loss` the tree covers at run time.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
@@ -45,11 +35,6 @@ from aas_model.constants import LAB, TYPE_AAS
 from modplan.execution import element_identity, split_identity
 
 PDDL21_NUMERIC = "PDDL21-Numeric"
-FOND = "FOND"
-DOMAIN_LIMIT = 256                   # FOND: the most values a number may take
-GOAL_ACTION = "reach_goal_"           # FOND: the actions a disjunctive goal is compiled into (no capability)
-DECIMALS = 9                         # FOND: a number's values rounded to this, so 20 steps of 0.1 reach 2.0
-ABOVE, BELOW = float("inf"), float("-inf")
 UNIT = "unit"                       # the unit's object; the tree binds it from its blackboard
 UNIT_KEY = "{unit}"
 TASK = "task"                       # the occupant's object: the task the unit is made by (D50); the tree binds it too
@@ -86,7 +71,6 @@ class ActionInfo:
     capability: object
     parameters: tuple[tuple[int, str], ...]
     outcome: Optional[object] = None
-    oneofs: tuple = ()                                  # FOND: the OneOfs, in the order of the action's oneof effects
     step: Optional[str] = None                          # the product's step it carries out (its NodeId), plan D49 (2)
     within: Optional[str] = None                        # that step's RequiredCapability (its idShort path in the product)
 
@@ -120,13 +104,13 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
     unit's subject being `{unit}`; the unit's other variables start at their Knowledge's initial values. `batch`: the
-    id of the AAS whose goal it is, where the reading has several. `formalism`: PDDL21_NUMERIC or FOND. `goal`: the goal to
+    id of the AAS whose goal it is, where the reading has several. `formalism`: PDDL21_NUMERIC (the only one). `goal`: the goal to
     plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49). `steps`: the
     product's steps (`goal.product_steps`, plan D49 (2)): a capability that carries out a step becomes one action per step it
     carries out, its requirement subjects bound to that step's requirement and needing the Posts of the steps right before it;
     the goal, unless `goal` is given, is theirs. `assume`: PDDL21_NUMERIC, the outcome a OneOf is determinised to
     instead of its nominal one, OneOf path -> outcome id (D58: the problem a continuation is planned in)."""
-    if formalism not in (PDDL21_NUMERIC, FOND):
+    if formalism != PDDL21_NUMERIC:
         raise Refused(f"{formalism}: no such formalism")
     if goal is None and steps is not None:
         goal = steps.goal
@@ -198,8 +182,7 @@ def nominal_cost(capability) -> float:
 
 
 def cheapest(compiled: Compiled) -> Compiled:
-    """``compiled`` with the plan metric (D58): the sum of its actions' nominal costs (``nominal_cost``) to minimise. An
-    action without a capability (FOND's goal actions) costs nothing."""
+    """``compiled`` with the plan metric (D58): the sum of its actions' nominal costs (``nominal_cost``) to minimise."""
     import dataclasses
     from fractions import Fraction
     from unified_planning.shortcuts import MinimizeActionCosts, Real
@@ -225,21 +208,6 @@ def solve(compiled: Compiled, engine: str = "enhsp") -> list[Step]:
     return [step_of(compiled, a) for a in result.plan.actions]
 
 
-def solve_policy(compiled: Compiled, engine: str = "pr2", timeout: float = 120):
-    """The FOND engine's policy for `compiled` (a unified planning PolicyPlan, strong cyclic); ValueError when it
-    finds none, a best-effort policy included."""
-    from unified_planning.shortcuts import OneshotPlanner, get_environment
-    from unified_planning.engines import PlanGenerationResultStatus as Status
-    if compiled.formalism != FOND:
-        raise Refused(f"{compiled.formalism}: a policy needs the FOND formalism")
-    get_environment().credits_stream = None
-    with OneshotPlanner(name=engine) as planner:
-        result = planner.solve(compiled.problem, timeout=timeout)
-    if result.status not in (Status.SOLVED_SATISFICING, Status.SOLVED_OPTIMALLY) or not result.plan.is_strong_cyclic:
-        raise ValueError(f"{engine}: no strong cyclic policy ({result.status.name})")
-    return result.plan
-
-
 def step_of(compiled: Compiled, action_instance) -> Step:
     """A UP ActionInstance as a Step: the capability with its subjects bound to IRIs."""
     from modplan.execution.model import FixedSubject
@@ -254,12 +222,6 @@ def step_of(compiled: Compiled, action_instance) -> Step:
 
 
 # ── The compiler ─────────────────────────────────────────────────────────────
-
-def _q(value) -> float:
-    """A number as FOND plans with it: rounded, so sums land on the constants they should."""
-    v = float(value)
-    return v if v in (ABOVE, BELOW) else round(v, DECIMALS) + 0.0
-
 
 def _name(text: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_]", "_", text).strip("_")
@@ -290,11 +252,7 @@ class _Compiler:
         from unified_planning import shortcuts as up
         self.up = up
         self.assume = assume or {}                       # OneOf path -> the outcome id it is determinised to
-        self.fond = formalism == FOND
         self.formalism = formalism
-        self.domains: dict[str, list[float]] = {}       # FOND: a number's values, ABOVE/BELOW included where capped
-        self.steps: dict[str, dict[tuple[float, float], float]] = {}   # FOND: (value, delta) -> the value after
-        self._touched: set = set()                      # FOND: the numbers an outcome (or the action) changed so far
         self.reading, self.envs, self.product, self.initial = reading, envs, product, initial
         self.product_steps = steps                      # goal.ProductSteps, or None: no action is a step's
         self._within: Optional[str] = None              # the requirement the action being compiled is bound to
@@ -393,10 +351,7 @@ class _Compiler:
             value_type = {"boolean": "boolean", "number": "number"}.get(getattr(sample, "type", None), "reference")
         up = self.up
         name = _name(_local(prop))
-        if value_type == "number" and self.fond:
-            made = (up.Fluent(name, up.BoolType(), subject=self.thing, value=self.thing), "number")
-            self.problem.add_fluent(made[0], default_initial_value=False)
-        elif value_type == "number":
+        if value_type == "number":
             made = (up.Fluent(name, up.RealType(), subject=self.thing), "number")
             self.problem.add_fluent(made[0], default_initial_value=0)
         elif value_type == "boolean":
@@ -436,8 +391,6 @@ class _Compiler:
             fluent, kind = self._fluent(operand.property)
             if kind == "object":
                 raise Refused(f"{capability.path}: an object fluent as an operand")
-            if kind == "number" and self.fond:
-                raise Refused(f"{capability.path}: a number compared with something not constant (a fluent)")
             return fluent(subjects[operand.subject.index])
         if isinstance(operand, m.Parameter):
             call = capability.call
@@ -487,8 +440,6 @@ class _Compiler:
                 return up.Not(fluent(subject, value))
             raise Refused(f"{term.path}: {term.op} on an object value")
         value = self._value(term.operand, capability, subjects, numeric=kind == "number")
-        if kind == "number" and self.fond:
-            return self._among(term, fluent, subject, value)
         if term.op in ("in", "notin") and isinstance(value, tuple):
             inside = up.And(up.GE(fluent(subject), value[0]), up.LE(fluent(subject), value[1]))
             return inside if term.op == "in" else up.Not(inside)
@@ -505,20 +456,13 @@ class _Compiler:
             return up.And(up.GE(f, value), up.LE(f, value))
         return ops[term.op](f, value)
 
-    def _effect(self, term, capability, subjects, action, olds, out=None):
-        """Add `term`'s effects to `action`, or, where `out` is given (a FOND outcome), append them to it as
-        (fluent, value[, condition])."""
+    def _effect(self, term, capability, subjects, action, olds):
+        """Add `term`'s effects to `action`."""
         from modplan.execution import model as m
         up = self.up
-
-        def put(f, value, condition=None):
-            if out is None:
-                action.add_effect(f, value, condition=condition if condition is not None else True)
-            else:
-                out.append((f, value) if condition is None else (f, value, condition))
         if isinstance(term, m.And):
             for t in term.terms:
-                self._effect(t, capability, subjects, action, olds, out)
+                self._effect(t, capability, subjects, action, olds)
             return
         if not isinstance(term, m.Effect):
             raise Refused(f"{capability.path}: {type(term).__name__} as an effect")
@@ -534,17 +478,15 @@ class _Compiler:
                     raise Refused(f"{term.path}: {term.op} on an object value")
                 old = olds[(term.property, term.subject.index)]   # the old value, a hidden parameter
                 # the old value goes only when it is another: deleting and adding one atom would drop the add
-                put(fluent(subject, old), False, up.Not(up.Equals(old, value)))
-                put(fluent(subject, value), True)
+                action.add_effect(fluent(subject, old), False, condition=up.Not(up.Equals(old, value)))
+                action.add_effect(fluent(subject, value), True)
                 return
             value = self._value(term.operand, capability, subjects, numeric=kind == "number") if term.op != "clear" else None
         except _RunTime as known_later:
             self._loss(capability, term.path, "output", "relaxed", f"{known_later}: the tree writes it after the call")
             return
         if kind == "boolean":
-            put(fluent(subject), bool(value) if term.op == "assign" else False)
-        elif self.fond:
-            self._numeric_effect(term, fluent, subject, value, put)
+            action.add_effect(fluent(subject), bool(value) if term.op == "assign" else False)
         elif term.op == "assign":
             action.add_effect(fluent(subject), value)
         elif term.op == "increase":
@@ -556,139 +498,6 @@ class _Compiler:
 
     def _loss(self, capability, path, construct, treatment, covered):
         self.losses.append(Loss(capability.aas, path, construct, treatment, covered))
-
-    # FOND: numbers as finite domains
-    def _number(self, value: float):
-        name = "above" if value == ABOVE else "below" if value == BELOW else _name("n_" + f"{value:g}".replace("-", "minus_").replace(".", "_"))
-        return self._object(f"number:{value!r}", name, self._type("Number"))
-
-    def _domain(self, term) -> list[float]:
-        if term.property not in self.domains:
-            raise Refused(f"{term.path}: {_local(term.property)} has no values to plan with")
-        return self.domains[term.property]
-
-    def _among(self, term, fluent, subject, value):
-        """A comparison of a number with a constant: one of the values that satisfy it."""
-        up = self.up
-        if isinstance(value, tuple):
-            low, high = _q(value[0]), _q(value[1])
-            test = (lambda v: low <= v <= high) if term.op == "in" else (lambda v: not low <= v <= high) if term.op == "notin" else None
-        elif isinstance(value, (int, float)) and not isinstance(value, bool):
-            c = _q(value)
-            test = {"eq": lambda v: v == c, "neq": lambda v: v != c, "lt": lambda v: v < c, "leq": lambda v: v <= c,
-                    "gt": lambda v: v > c, "geq": lambda v: v >= c}.get(term.op)
-        else:
-            raise Refused(f"{term.path}: a number compared with something not constant ({type(value).__name__})")
-        if test is None:
-            raise Refused(f"{term.path}: {term.op}")
-        held = [fluent(subject, self._number(v)) for v in self._domain(term) if test(v)]
-        return up.Or(*held) if len(held) > 1 else held[0] if held else up.FALSE()
-
-    def _numeric_effect(self, term, fluent, subject, value, put):
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise Refused(f"{term.path}: {term.op} by something not constant")
-        key = (term.property, term.subject.index)
-        if key in self._touched:
-            raise Refused(f"{term.path}: a second change to {_local(term.property)} in one outcome (they would not add up)")
-        self._touched.add(key)
-        domain, value = self._domain(term), _q(value)
-        if term.op == "assign":
-            for v in domain:
-                if v != value:
-                    put(fluent(subject, self._number(v)), False)
-            put(fluent(subject, self._number(value)), True)
-            return
-        if term.op not in ("increase", "decrease"):
-            raise Refused(f"{term.path}: {term.op} on a number")
-        delta = value if term.op == "increase" else -value
-        for v in domain:
-            after = self.steps[term.property][(v, delta)]
-            if after != v:
-                was = fluent(subject, self._number(v))
-                put(was, False, was)
-                put(fluent(subject, self._number(after)), True, was)
-
-    def _find_domains(self, capabilities: list, goal):
-        """Each number's values: the constants it is compared with, assigned and starts from (0 by default), closed under
-        its increases and decreases."""
-        from modplan.execution import model as m
-        constants: dict[str, set[float]] = {}
-        deltas: dict[str, set[float]] = {}
-
-        def number(operand, capability):
-            try:
-                v = self._value(operand, capability, {}, numeric=True)
-            except Exception:                               # a run-time subject or output: refused where it is used
-                return None
-            if isinstance(v, tuple):
-                return tuple(_q(x) for x in v)
-            return _q(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-        def walk(term, capability):
-            if isinstance(term, (m.And, m.Or)):
-                for t in term.terms:
-                    walk(t, capability)
-            elif isinstance(term, m.Not):
-                walk(term.term, capability)
-            elif isinstance(term, m.OneOf):
-                for o in term.outcomes:
-                    for t in o.effects:
-                        walk(t, capability)
-            elif isinstance(term, (m.Condition, m.Effect)) and term.property and term.operand is not None:
-                k = self.knowledge.get(term.property)
-                if k is not None and k.value_type not in (None, "number"):
-                    return
-                v = number(term.operand, capability)
-                if v is None:
-                    return
-                if isinstance(term, m.Effect) and term.op in ("increase", "decrease"):
-                    if not isinstance(v, tuple):
-                        deltas.setdefault(term.property, set()).add(v if term.op == "increase" else -v)
-                else:
-                    constants.setdefault(term.property, set()).update(v if isinstance(v, tuple) else (v,))
-
-        for c in capabilities:
-            # A capability that carries out several steps is read with each step's requirement (its values differ).
-            for step in (self.product_steps.serving(c.meaning) if self.product_steps else []) or [None]:
-                self._within = step.requirement.path if step else None
-                for term in [*c.pre, *c.invariant, *c.start, *c.end]:
-                    walk(term, c)
-        self._within = None
-        for term in goal.condition:
-            walk(term, _GoalScope(goal))
-        for plan in (self.product_steps.steps if self.product_steps else ()):
-            for term in plan.before:
-                walk(term, _GoalScope(self.product_steps.goal))
-        starts = [(p, v) for (s, p), v in self.initial.items()]
-        starts += [(p, k.initial.value) for p, k in self.knowledge.items() if k.initial is not None]
-        for prop, v in starts:
-            if prop in constants or prop in deltas:
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    constants.setdefault(prop, set()).add(_q(v))
-        for prop in set(constants) | set(deltas):
-            values = constants.setdefault(prop, set()) | {0.0}
-            steps = sorted(d for d in deltas.get(prop, ()) if d != 0)
-            if steps and steps[0] < 0 < steps[-1]:
-                raise Refused(f"{_local(prop)}: it increases and decreases, so its values never close")
-            up_only, down_only = bool(steps) and steps[0] > 0, bool(steps) and steps[-1] < 0
-            high, low = max(values), min(values)
-            domain, todo, step = set(values), list(values), {}
-            while todo:
-                v = todo.pop()
-                for d in steps:
-                    after = v if v in (ABOVE, BELOW) else _q(v + d)
-                    if up_only and (v == ABOVE or after > high):
-                        after = ABOVE
-                    elif down_only and (v == BELOW or after < low):
-                        after = BELOW
-                    step[(v, d)] = after
-                    if after not in domain:
-                        domain.add(after)
-                        todo.append(after)
-                        if len(domain) > DOMAIN_LIMIT:
-                            raise Refused(f"{_local(prop)}: more than {DOMAIN_LIMIT} values")
-            self.domains[prop] = sorted(domain)
-            self.steps[prop] = step
 
     # Actions
     def _action(self, capability, step=None, several: bool = False, disposed=None, suffix: str = "") -> tuple[str, ActionInfo]:
@@ -706,7 +515,7 @@ class _Compiler:
                 params.append((i, _name(s.name).lower()))
         oneofs = tuple(t for t in [*capability.start, *capability.end] if isinstance(t, m.OneOf))
         outcome = self._nominal(oneofs[0]) if oneofs else None
-        considered = [o for t in oneofs for o in (t.outcomes if self.fond else (self._nominal(t),))]
+        considered = [self._nominal(t) for t in oneofs]
         effects = [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)] + \
             [e for o in considered for e in o.effects]
         hidden = {}                                     # (property, subject index) -> the parameter of its old value
@@ -738,33 +547,15 @@ class _Compiler:
             self._loss(capability, capability.path, "duration", "relaxed", "one instant; the call takes its time")
         for term in capability.during:
             self._loss(capability, term.path, "during", "relaxed", "the module's own timing")
-        plain = [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)]
-        groups = [t for t in [*capability.start, *capability.end] if isinstance(t, m.OneOf)]
-        self._touched = set()                           # the numbers changed outside the OneOfs
-        for term in plain:
+        for term in [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)]:
             self._effect(term, capability, subjects, action, olds)
-        common, changed_in_groups = set(self._touched), set()
-        for term in groups:
-            if self.fond:
-                outcomes, in_group = [], set()
-                for o in term.outcomes:
-                    out: list = []
-                    self._touched = set(common)
-                    for effect in o.effects:
-                        self._effect(effect, capability, subjects, action, olds, out)
-                    in_group |= self._touched - common
-                    outcomes.append(out)
-                if in_group & changed_in_groups:        # the outcomes of several OneOfs combine
-                    raise Refused(f"{capability.path}: two OneOfs change {', '.join(sorted(_local(p) for p, _ in in_group & changed_in_groups))}")
-                changed_in_groups |= in_group
-                action.add_oneof_effect(outcomes, labels=tuple(o.id for o in term.outcomes))
-            else:
-                nominal = self._nominal(term)
-                for other in (o for o in term.outcomes if o is not nominal):
-                    self._loss(capability, f"{capability.path}#{other.id}", "oneOf", "determinised",
-                               f"{other.id}: the tree switches on the outcome and replans")
-                for effect in nominal.effects:                      # each OneOf its own nominal outcome
-                    self._effect(effect, capability, subjects, action, olds)
+        for term in oneofs:
+            nominal = self._nominal(term)
+            for other in (o for o in term.outcomes if o is not nominal):
+                self._loss(capability, f"{capability.path}#{other.id}", "oneOf", "determinised",
+                           f"{other.id}: the tree switches on the outcome and replans")
+            for effect in nominal.effects:                      # each OneOf its own nominal outcome
+                self._effect(effect, capability, subjects, action, olds)
         for term in capability.post:
             self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
         if step is not None or disposed is not None:
@@ -778,7 +569,7 @@ class _Compiler:
                     action.add_precondition(condition)
         self._within = None
         self.problem.add_action(action)
-        return name, ActionInfo(capability, tuple(params), None if self.fond else outcome, oneofs if self.fond else (),
+        return name, ActionInfo(capability, tuple(params), outcome,
                                 step.node if step else None, step.requirement.path if step else None)
 
     def _nominal(self, one_of):
@@ -831,8 +622,6 @@ class _Compiler:
     def compile(self, capabilities: list, goal) -> Compiled:
         self._goal = goal
         disposition = self._rejected = _disposition(capabilities, goal)
-        if self.fond:
-            self._find_domains(capabilities, goal)
         actions = {}
         for c in capabilities:
             if c.meaning == REJECTING:
@@ -854,14 +643,10 @@ class _Compiler:
                                   if isinstance(g, m.FixedSubject)}}      # a goal's fixed subjects
         for term in goal.condition:
             condition = self._condition(term, _GoalScope(goal), bound)
-            if self.fond and _disjunctive(condition):
-                self._goal_by_actions(condition)
-            else:
-                self.problem.add_goal(condition)
+            self.problem.add_goal(condition)
         self._released()
         unit = self._initial()
-        if not self.fond:
-            self._fold_static()
+        self._fold_static()
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit,
                         product=self.product["assetAdministrationShells"][0]["id"])
 
@@ -887,25 +672,6 @@ class _Compiler:
                 for pre in kept:
                     action.add_precondition(pre)
 
-    def _goal_by_actions(self, condition):
-        """A disjunctive goal as a fact one action per disjunct makes true, and every action that changes a fluent a
-        disjunct reads makes false again: it holds at the end only where a disjunct held after the last such step. (Only
-        those: a step that writes the fact is ordered against every other that does when a plan is deordered.)"""
-        up, k = self.up, sum(1 for f in self.problem.fluents if f.name.startswith("goal_reached_"))
-        reached = up.Fluent(f"goal_reached_{k}", up.BoolType())
-        self.problem.add_fluent(reached, default_initial_value=False)
-        read = {f.fluent() for f in self.problem.environment.free_vars_extractor.get(condition)}
-        for action in self.problem.actions:
-            effects = [*action.effects, *(e for g in getattr(action, "oneof_effects", []) for o in g.outcomes for e in o)]
-            if not action.name.startswith(GOAL_ACTION) and any(e.fluent.fluent() in read for e in effects):
-                action.add_effect(reached(), False)
-        for i, disjunct in enumerate(condition.args if condition.is_or() else (condition,)):
-            action = up.InstantaneousAction(f"{GOAL_ACTION}{k}_{i}")
-            action.add_precondition(disjunct)
-            action.add_effect(reached(), True)
-            self.problem.add_action(action)
-        self.problem.add_goal(reached())
-
     def _released(self):
         """A unit's plan ends with every resource its task occupied released (D35: its claim lasts from Occupy to Release),
         whatever the product's goal says: no resource of the line is still `OccupiedBy` the task (D50)."""
@@ -930,19 +696,11 @@ class _Compiler:
                 values[(k.aas, k.property)] = k.initial.value
         values.update(self.initial)
         for prop, (fluent, kind) in self.fluents.items():
-            if kind == "number" and self.fond:              # a number starts at 0 unless given
-                if prop not in self.domains:                # nothing compares or sets it: not planned with
-                    continue
-                given = {s for (s, p), v in values.items() if p == prop and v is not None}
-                for iri, obj in list(self.objects.items()):
-                    if iri not in given and iri != NOTHING and not iri.startswith("number:"):
-                        set_(fluent(obj, self._number(0.0)), True)
-                continue
             if kind != "object":
                 continue
             given = {s for (s, p) in values if p == prop}
             for iri, obj in self.objects.items():
-                if iri not in given and iri != NOTHING and not iri.startswith("number:"):
+                if iri not in given and iri != NOTHING:
                     set_(fluent(obj, self.nothing), True)
         for (subject, prop), value in values.items():
             if prop not in self.fluents or subject not in self.objects:
@@ -952,17 +710,6 @@ class _Compiler:
             if kind == "object":
                 target = self.nothing if value is None else (self.objects.get(value) or self._individual(value))
                 set_(fluent(obj, target), True)
-            elif kind == "number" and self.fond and value is not None:
-                if prop not in self.domains:
-                    continue
-                v = _q(value)
-                domain = self.domains.get(prop, [])
-                if v not in domain:
-                    v = ABOVE if ABOVE in domain and v > max(d for d in domain if d != ABOVE) else \
-                        BELOW if BELOW in domain and v < min(d for d in domain if d != BELOW) else None
-                    if v is None:
-                        raise Refused(f"{_local(prop)} of {subject} starts at {value}, not a value it plans with")
-                set_(fluent(obj, self._number(v)), True)
             elif value is not None:
                 set_(fluent(obj), bool(value) if kind == "boolean" else float(value))
         unit = {p: v for (s, p), v in values.items() if s == UNIT_KEY and p in self.fluents}
@@ -970,10 +717,6 @@ class _Compiler:
             if k.subject is None and k.initial is not None:   # Call reads it from the store (the vial's RimHeight)
                 unit.setdefault(prop, k.initial.value)
         return unit
-
-
-def _disjunctive(node) -> bool:
-    return node.is_or() or any(_disjunctive(a) for a in node.args)
 
 
 def _flat(terms):
@@ -1031,5 +774,5 @@ class _GoalScope:
         self.aas, self.subjects, self.path, self.call, self.meaning = goal.aas, goal.subjects, goal.path, None, None
 
 
-__all__ = ["ActionInfo", "Compiled", "FOND", "GOAL_ACTION", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "TASK", "TASK_KEY", "UNIT", "UNIT_KEY",
-           "compile_problem", "element_at", "planned_with", "requirement", "solve", "solve_policy", "step_of"]
+__all__ = ["ActionInfo", "Compiled", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "TASK", "TASK_KEY", "UNIT", "UNIT_KEY",
+           "compile_problem", "element_at", "planned_with", "requirement", "solve", "step_of"]

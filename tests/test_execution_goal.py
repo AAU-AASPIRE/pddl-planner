@@ -7,7 +7,8 @@ import shutil
 import pytest
 
 from conftest import by_id_short, merged
-from test_execution_fond import LAB, needs_pr2
+
+LAB = "https://smartproductionlab.aau.dk/semantics/"
 
 UNIT = 0
 
@@ -97,28 +98,6 @@ def test_on_filling_alone_enhsp_plans_the_same_as_for_the_batchs_goal(setting):
     assert any(name.endswith("_Filling") for name in plans[0])
 
 
-@needs_pr2
-def test_on_filling_alone_the_fond_graph_is_the_same_as_for_the_batchs_goal(setting, line):
-    from pddl_planner.execution.export import export_policy
-    from pddl_planner.execution.goal import product_goal
-    from pddl_planner.execution.problem import FOND, solve_policy
-    from test_execution_fond import _order
-    reading, _, product, _, _ = setting
-    graphs = []
-    for goal in (None, product_goal(reading, product, steps={"Filling"})):
-        compiled = _compiled(setting, goal, FOND)
-        exported = export_policy(compiled, solve_policy(compiled), line, reading,
-                                 by_id_short(line, "Vial2mLFillingSlice"))
-        assert exported.findings == ()
-        graphs.append(_order(exported.graph))
-    # The same but for the shuttle's moves: PR2 does not minimize cost, and on the product's goal its policy first sends
-    # the empty shuttle to the unloading station's point, then to the fill point (12-15; to collapse in the exporter).
-    def _steps(graph):
-        return [e for e in graph if not any(n.startswith("MoveToPosition") for n in e[:2])]
-    assert _steps(graphs[0]) == _steps(graphs[1])
-    assert ("Filling", "Releasing_FillingModule_2", "OutOfTolerance") in graphs[1]
-
-
 def test_a_post_term_that_is_no_relation_is_refused(setting):
     import dataclasses
     from modplan.execution import model as m
@@ -180,18 +159,6 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
     by_batch = [a.action.name for a in solve_plan(_compiled(setting, None, PDDL21_NUMERIC)).actions]
     by_steps = [a.action.name for a in solve_plan(_with_steps(setting, {"Filling"}, PDDL21_NUMERIC)).actions]
     assert by_batch == by_steps
-
-
-@needs_pr2
-def test_a_unit_out_of_tolerance_is_never_stoppered(setting):
-    """Filling, then Stoppering only in tolerance: out of it the only way is Rejecting."""
-    from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
-    compiled = _with_steps(setting, {"Filling", "Stoppering"}, FOND, extra=[_stoppering(setting)])
-    policy = solve_policy(compiled)
-    assert policy.is_strong_cyclic
-    used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
-            if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "Stoppering", "Rejecting"} <= used
 
 
 def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
@@ -274,20 +241,17 @@ def _two_fillings(setting):
     return twice, [e for e in line if e is not product] + [twice], steps
 
 
-@pytest.mark.parametrize("formalism", ["PDDL21_NUMERIC", "FOND"])
-def test_one_capability_for_two_steps_uses_each_steps_requirement(setting, formalism):
-    """Both fills' volumes in the problem (FOND: in ContentVolume's domain), each action with its own; the plan's step for
+def test_one_capability_for_two_steps_uses_each_steps_requirement(setting):
+    """Both fills' volumes in the problem, each action with its own; the plan's step for
     the second fill is bound to Filling2's requirement (the tree's Skill and checks read it)."""
     from pddl_planner.execution import problem as p
     reading, _, _, initial, _ = setting
     product, line, steps = _two_fillings(setting)
-    compiled = p.compile_problem(reading, line, product, initial, formalism=getattr(p, formalism), steps=steps)
+    compiled = p.compile_problem(reading, line, product, initial, steps=steps)
     names = {info.step: name for name, info in compiled.actions.items() if info.step}
     assert set(names) == {"Filling", "Filling2"}
     assert compiled.actions[names["Filling2"]].within.endswith("RequiredCapabilities/Filling2")
     assert p.requirement(product, LAB + "FillVolume", LAB + "Filling", compiled.actions[names["Filling2"]].within)[0] == 0.5
-    if formalism == "FOND":
-        assert {"n_0_5", "n_2"} <= {o.name for o in compiled.problem.all_objects}     # each fill's volume a step of the domain
 
 
 # ── the whole line (plan 4.14 step 6f (5)) ───────────────────────────────────
@@ -333,56 +297,8 @@ def test_the_whole_line_plans_its_steps_in_order_on_their_nominal_outcomes(whole
     assert not any("Rejecting" in str(a.action.name) for a in solve_plan(compiled).actions)
 
 
-@needs_pr2
-def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_others(whole):
-    from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
-    policy = solve_policy(_whole(whole, FOND))
-    assert policy.is_strong_cyclic
-    used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
-            if not r.action_instance.action.name.startswith(GOAL_ACTION)}
-    assert {"Filling", "Stoppering", "Capping", "Inspection", "Rejecting_if_OutOfTolerance", "Rejecting_if_Failed"} <= used
-
-
 def _short(path: str) -> str:
     return path.rsplit("/", 1)[-1]
-
-
-@needs_pr2
-def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
-    """Plan D54 (with D52 (2), (3)): the Process AAS made from the product has a process per step; the process that carries
-    a step out takes it over (its Refines), every other one is the line's, beside it. On the order's finished goal (D51
-    (3)) the unit is loaded from the input nest and unloaded into the good or the reject nest, and the shuttle is released
-    only once Unloading or Rejecting has taken the unit off it (plan D61: Occupying moves nothing). Filling's and Inspection's outcomes guard the edges after them, each
-    station claimed as soon as Filling has ended in tolerance."""
-    from aas_model.id_injector import inject_ids
-    from aas_model.process_instances import vial_2ml_process
-    from modreg import model
-    from pddl_planner.execution.export import export_policy
-    from pddl_planner.execution.problem import FOND, solve_policy
-    reading, line, *_ = whole
-    process = vial_2ml_process()
-    inject_ids(process)
-    compiled = _whole(whole, FOND)
-    exported = export_policy(compiled, solve_policy(compiled), line, reading, model.environment(process))
-    assert exported.findings == () and exported.replayed > 0
-    graph = exported.graph
-    assert {_short(p): n.refines.rsplit(".", 1)[-1] for p, n in graph.processes.items() if n.refines} == {
-        "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Inspection": "Step_0003"}
-    guarded = {(_short(e.first), _short(e.second), _short(e.outcome)) for e in graph.edges if e.guarded}
-    assert guarded == {("Filling", second, "InTolerance") for second in (
-        "MoveToPosition_4", "Occupying_StopperingModule", "Occupying_CappingModule", "Occupying_InspectionModule",
-        "Releasing_FillingModule")} | {
-        ("Filling", "MoveToPosition_10", "OutOfTolerance"), ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
-        ("Filling", "Occupying_UnloadingModule", "OutOfTolerance"),
-        ("Inspection", "MoveToPosition_11", "Failed"), ("Inspection", "Releasing_InspectionModule", "Failed"),
-        ("Inspection", "Occupying_UnloadingModule_2", "Failed"),
-        ("Inspection", "MoveToPosition_12", "Passed"), ("Inspection", "Releasing_InspectionModule_2", "Passed"),
-        ("Inspection", "Occupying_UnloadingModule_3", "Passed")}
-    assert not [p for p in graph.processes if "Stoppering_" in _short(p)]                          # no detour
-    shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_PlanarShuttle1" in e.second}
-    assert len(shuttle_released) == 3 and all(f.startswith(("Unloading", "Rejecting")) for f in shuttle_released.values())
-    assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingModule")} == {
-        "Occupying_LoadingModule": "Loading"}
 
 
 @pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")

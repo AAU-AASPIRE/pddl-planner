@@ -1,5 +1,5 @@
 """The plan as a process graph (execution plan 4.14 step 6; D41): what the controller and the agents read from the Process
-AAS in place of the Policy's tree. A sequential plan is deordered into the partial order its causal links need (unified
+AAS. A sequential plan is deordered into the partial order its causal links need (unified
 planning's conversion); each step becomes a leaf bound to the resource the plan chose, occupying and releasing included
 (17.4), with the subjects it chose and the inputs the planner resolved (17.5), and an outcome the plan assumed guards the
 edges after its step. The writer puts the graph into the Process AAS.
@@ -8,13 +8,9 @@ edges after its step. The writer puts the graph into the Process AAS.
     exported.environment          # the Process AAS with its ProcessStructure and Bindings
     exported.graph, exported.findings
 
-A FOND policy (``export_policy``, step 6d) is followed from the initial state as PR2's own validator runs it (the first
-rule whose condition holds and no forbidden state-action pair excludes), every outcome of a step branching into its own
-successor state: each outcome a guarded edge, a state reached on two paths a join (a node runs when one edge into it
-holds, 17.2). Between branching steps the chain of steps is deordered as a sequential plan is (its causal links and
-threats; unified planning's conversion reads no outcome, so a chain that branches or leads on has its steps before its
-last, and only the guarded edges lead past a branching step). The goal actions
-of a disjunctive goal (``GOAL_ACTION``) are passed through.
+The plan's other outcomes (D58): ``plan_branches`` plans the unit's cheapest plan and, after each guarded step, the cheapest
+continuation for each outcome the plan did not assume; ``export_branches`` writes them as one graph, each continuation's
+first steps after its guarded step on an edge guarded by the outcome.
 
 The graph is flat (D54): every step a process of Processes, beside the others. Where the Process AAS has a process per step
 of the product (aas-model's ``process_from_product``, plan D52), the step's process is carried over by the process that
@@ -22,8 +18,7 @@ carries the step out (its Refines and display name kept), and the others are the
 Releasing); a step no action carries out is refused. Every graph is replayed on the problem before it is written
 (``replay``, D52 (4)): every order it leaves open, every outcome, to the goal.
 
-Not yet: loops (a policy that returns to a state is refused; groups, D54), and open bindings (the scheduler's, step 8).
-``tree.py`` stays for comparison until the controller runs the graph (step 7).
+Not yet: loops (groups, D54), and open bindings (the scheduler's, step 8).
 """
 from __future__ import annotations
 
@@ -33,7 +28,7 @@ from typing import Optional, Sequence
 
 from aas_model.constants import LAB
 
-from .problem import GOAL_ACTION, TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
+from .problem import TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
 OCCUPYING, RELEASING, TRANSPORTING = f"{LAB}Occupying", f"{LAB}Releasing", f"{LAB}Transporting"     # named after their resource too: one per resource
@@ -144,8 +139,8 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
     """The unit's cheapest plan and, for each step of it whose capability has a OneOf, the cheapest continuation after
     each outcome the plan did not assume, to the same goal (a fill out of tolerance: the unit rejected), recursively to
     ``depth``; every plan held briefly (``held_briefly``). ``compile_with(assume)``: the line's problem compiled with
-    those outcomes assumed (``compile_problem(..., assume=assume)``). What a sequential planner gives a FOND one's
-    branches with: the expected path first, each other outcome planned where it may happen (D58)."""
+    those outcomes assumed (``compile_problem(..., assume=assume)``). The expected path first, each other outcome
+    planned where it may happen (D58)."""
     from modplan.execution import model as m
     from unified_planning.plans import ActionInstance
     from unified_planning.engines.sequential_simulator import UPSequentialSimulator
@@ -248,14 +243,12 @@ def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Opt
     path to the one of the Process AAS it carries over (a step's), None for a new one."""
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
-    from .problem import FOND
     from .replay import replay
     replayed = 0
     if ran is not None:
         compiled, steps, instances = ran
         by_step = {id(step): a for step, a in zip(steps, instances)}
-        replayed = replay(compiled, graph, {path: by_step[id(step)] for path, step in leaves.items()},
-                          propositional=compiled.formalism == FOND)
+        replayed = replay(compiled, graph, {path: by_step[id(step)] for path, step in leaves.items()})
     written = write_graph(graph, process, origin)
     again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
     findings = tuple(sorted({*again.findings, *check_bound(graph, reading, envs)}, key=lambda f: (f.path, f.code)))
@@ -420,27 +413,6 @@ def _edges(pairs, names: dict) -> list:
     return sorted(edges, key=lambda e: e.path)
 
 
-# ── A FOND policy ────────────────────────────────────────────────────────────
-
-def export_policy(compiled: Compiled, policy, envs: Sequence[dict], reading, process: dict) -> Exported:
-    """A strong (cyclic) FOND policy (``problem.solve_policy``) as the Process AAS ``process``'s graph. Refused where
-    the policy loops (groups are not yet written, D54), leaves a reachable state without a rule, or the graph breaks an
-    error rule of section 17.8."""
-    chains, after = _chains(compiled, policy)
-    instances, order, first, last = _ordered(compiled, chains, after)
-    steps, pairs = [step_of(compiled, a) for a in instances], []
-    for i, j in sorted(order):
-        if not any((i, k) in order and (k, j) in order for k in range(len(steps))):
-            pairs.append((i, j, None))
-    for c, successors in after.items():
-        outcomes = {o.id: o.meaning for t in compiled.actions[steps[last[c]].action].oneofs for o in t.outcomes}
-        for label, d in successors:
-            for j in first[d]:
-                pairs.append((last[c], j, outcomes.get(label) if label is not None else None))
-    pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
-    return _flat(compiled, steps, pairs, list(envs), process, reading, instances)
-
-
 def _product_steps(compiled: Compiled, process: dict) -> dict:
     """The product's steps the Process AAS has as processes (``process_from_product``: each refining its step), once one
     is named after a step some action carries out (else none: the Process AAS is not the product's); name -> Process."""
@@ -452,156 +424,6 @@ def _product_steps(compiled: Compiled, process: dict) -> dict:
     served = {info.step for info in compiled.actions.values() if info.step is not None}
     found = {p.rsplit("/", 1)[-1]: n for p, n in graph.processes.items() if n.refines is not None}
     return found if served & set(found) else {}
-
-
-def _ordered(compiled: Compiled, chains: list, after: dict) -> tuple[list, set, dict, dict]:
-    """The chains' instances in one list, the order within each chain (pairs of indices), and per chain its steps
-    without a predecessor in it and its last step."""
-    instances, order, first, last = [], set(), {}, {}
-    for c, (_, chain) in enumerate(chains):
-        base = len(instances)
-        instances.extend(chain)
-        inside = {(base + i, base + j) for i, j in _chain_order(compiled, chain)}
-        end = base + len(chain) - 1
-        # A chain that others follow, or whose last step branches: its steps before its last, which alone leads on
-        # (nothing may lead past a guard), and which no step may follow unseen (the conversion reads no outcome).
-        if after[c] or getattr(chain[-1].action, "oneof_effects", None):
-            inside = _closed(inside | {(i, end) for i in range(base, end)})
-        order |= inside
-        first[c] = [i for i in range(base, end + 1) if not any((k, i) in inside for k in range(base, end + 1))]
-        last[c] = end
-    return instances, order, first, last
-
-
-def _chains(compiled: Compiled, policy) -> tuple[list, dict]:
-    """The policy followed from the initial state, as chains of action instances between branching steps and joins:
-    [(the state it starts in, [instances])], and per chain the chains after it ([(outcome label or None, chain)])."""
-    problem = compiled.problem
-    em = problem.environment.expression_manager
-    goal = em.And(*problem.goals)
-    initial = frozenset(f for f, v in problem.initial_values.items() if v.is_true())
-
-    def rule(state):
-        from unified_planning.plans import ActionInstance
-        for r in policy.policy:
-            a = r.action_instance
-            if _matches(r.condition, state) and not any(
-                    _matches(f.condition, state) and f.action_instance.action == a.action
-                    and f.action_instance.actual_parameters == a.actual_parameters for f in policy.fsaps):
-                return ActionInstance(a.action, a.actual_parameters)    # its own: a rule may fire twice in a chain
-        return None
-
-    def settle(state):
-        """Past the goal actions: the state the next step of the unit starts in (None once the goal holds)."""
-        while not _value(goal, state):
-            a = rule(state)
-            if a is None:
-                raise Refused("the policy has no rule for a state it reaches")
-            if not a.action.name.startswith(GOAL_ACTION):
-                return state, a
-            ((_, state),) = _successors(problem, a, state)
-        return state, None
-
-    # the state graph: state -> (instance, [(label, next state)]); a state on the current path again is a loop
-    graph, path = {}, []
-
-    def walk(state):
-        state, a = settle(state)
-        if state in path:                               # before the join test: a state on the path is expanded too
-            raise Refused("the policy loops: Repeat/Until is not yet exported")
-        if a is None or state in graph:
-            return state
-        path.append(state)
-        graph[state] = (a, [])
-        for label, nxt in _successors(problem, a, state):
-            graph[state][1].append((label, walk(nxt)))
-        path.pop()
-        return state
-
-    start = walk(initial)
-    if start not in graph:
-        raise Refused("the goal holds already: the policy has nothing for the unit to do")
-    entering: dict = {}
-    for s, (a, succ) in graph.items():
-        for label, t in succ:
-            entering[t] = entering.get(t, 0) + 1
-    heads = [start] + [t for s, (a, succ) in graph.items() for label, t in succ
-                       if t in graph and (label is not None or entering[t] > 1)]
-    chains, index, after = [], {}, {}
-    for head in dict.fromkeys(heads):                   # each once, in the order found
-        state, instances = head, []
-        while True:
-            a, succ = graph[state]
-            instances.append(a)
-            if len(succ) != 1 or succ[0][0] is not None:
-                break
-            t = succ[0][1]
-            if t not in graph or entering[t] > 1:
-                break
-            state = t
-        index[head] = len(chains)
-        chains.append((head, instances, succ))
-    for c, (head, instances, succ) in enumerate(chains):
-        after[c] = [(label, index[t]) for label, t in succ if t in graph]
-    return [(head, instances) for head, instances, _ in chains], after
-
-
-def _matches(condition: dict, state: frozenset) -> bool:
-    return all((f in state) == v.bool_constant_value() for f, v in condition.items())
-
-
-def _value(expr, state: frozenset) -> bool:
-    """A ground condition of the FOND problem in a state (the true atoms)."""
-    if expr.is_bool_constant():
-        return expr.bool_constant_value()
-    if expr.is_and():
-        return all(_value(a, state) for a in expr.args)
-    if expr.is_or():
-        return any(_value(a, state) for a in expr.args)
-    if expr.is_not():
-        return not _value(expr.arg(0), state)
-    if expr.is_equals():
-        return expr.arg(0) == expr.arg(1)
-    if expr.is_fluent_exp():
-        return expr in state
-    raise Refused(f"{expr}: not a condition the policy's states decide")
-
-
-def _successors(problem, instance, state: frozenset) -> list:
-    """Each outcome of the instance in the state: (its label, or None for a deterministic one; the next state)."""
-    action = instance.action
-    em, substituter = problem.environment.expression_manager, problem.environment.substituter
-    given = dict(zip((em.ParameterExp(p) for p in action.parameters), instance.actual_parameters))
-    ground = lambda e: substituter.substitute(e, given).simplify()
-    if not all(_value(ground(c), state) for c in action.preconditions):
-        raise Refused(f"the policy's {instance} does not apply in a state it reaches")
-
-    def apply(effects):
-        adds, deletes = set(), set()
-        for e in effects:
-            if e.is_conditional() and not _value(ground(e.condition), state):
-                continue
-            (adds if ground(e.value).bool_constant_value() else deletes).add(ground(e.fluent))
-        return frozenset((state - deletes) | adds)
-    groups = getattr(action, "oneof_effects", [])
-    if not groups:
-        return [(None, apply(action.effects))]
-    if len(groups) > 1:
-        raise Refused(f"{action.name}: more than one OneOf (their outcomes combine)")
-    return [(label, apply([*action.effects, *outcome])) for label, outcome in zip(groups[0].labels, groups[0].outcomes)]
-
-
-def _chain_order(compiled: Compiled, instances: list) -> set:
-    """The order a chain's causal links and threats need (as ``deorder``: the conversion compares what each step reads
-    with what the others write, not the state the chain starts in, and reads no outcome)."""
-    if len(instances) < 2:
-        return set()
-    from unified_planning.plans import PlanKind, SequentialPlan
-    plan = SequentialPlan(list(instances), compiled.problem.environment)
-    partial = plan.convert_to(PlanKind.PARTIAL_ORDER_PLAN, compiled.problem)
-    index = {id(a): i for i, a in enumerate(plan.actions)}
-    after = {i: {index[id(b)] for b in partial.get_adjacency_list.get(a, [])} for i, a in enumerate(plan.actions)}
-    return _closed({(i, j) for i, js in after.items() for j in js})
 
 
 def _closed(order: set) -> set:
@@ -715,5 +537,5 @@ def _walk(submodel: dict, parts: Sequence[str]) -> tuple:
     return tuple(keys)
 
 
-__all__ = ["Exported", "Segment", "deorder", "export", "export_branches", "export_policy", "held_briefly", "plan_branches",
+__all__ = ["Exported", "Segment", "deorder", "export", "export_branches", "held_briefly", "plan_branches",
            "solve_plan"]
