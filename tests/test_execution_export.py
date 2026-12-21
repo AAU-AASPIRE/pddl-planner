@@ -19,11 +19,11 @@ def exported(line):
     from pddl_planner.execution.export import export, solve_plan
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem
     reading = read(merged(line))
-    product = by_id_short(line, "Vial2mLAAS")
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    product = by_id_short(line, "Vial2mL")
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
-    process = by_id_short(line, "Vial2mLFillingSliceAAS")
+    process = by_id_short(line, "Vial2mLFillingSlice")
     return export(compiled, solve_plan(compiled), line, reading, process), shuttle, line
 
 
@@ -36,9 +36,9 @@ def test_every_step_is_a_process_occupying_and_releasing_included(exported):
     result, _, _ = exported
     assert result.findings == ()
     leaves = {p.rsplit("/", 1)[-1] for p in result.graph.processes}
-    assert leaves == {"Occupying_planarTableShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling", "MoveToPosition_2",
-                      "Releasing_FillingModule", "Occupying_UnloadingStation", "Unloading", "Releasing_UnloadingStation",
-                      "Releasing_planarTableShuttle1"}
+    assert leaves == {"Occupying_PlanarShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling", "MoveToPosition_2",
+                      "Releasing_FillingModule", "Occupying_UnloadingModule", "Unloading", "Releasing_UnloadingModule",
+                      "Releasing_PlanarShuttle1"}
 
 
 def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(exported):
@@ -48,16 +48,16 @@ def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(expo
     result, _, _ = exported
     assert _order(result.graph) == [
         ("Filling", "MoveToPosition_2", "InTolerance"),
-        ("Filling", "Occupying_UnloadingStation", "InTolerance"),
+        ("Filling", "Occupying_UnloadingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("MoveToPosition", "Filling", None),
         ("MoveToPosition_2", "Unloading", None),
         ("Occupying_FillingModule", "Filling", None),
-        ("Occupying_UnloadingStation", "Unloading", None),
-        ("Occupying_planarTableShuttle1", "MoveToPosition", None),
+        ("Occupying_PlanarShuttle1", "MoveToPosition", None),
+        ("Occupying_UnloadingModule", "Unloading", None),
         ("Releasing_FillingModule", "Unloading", None),
-        ("Unloading", "Releasing_UnloadingStation", None),
-        ("Unloading", "Releasing_planarTableShuttle1", None)]
+        ("Unloading", "Releasing_PlanarShuttle1", None),
+        ("Unloading", "Releasing_UnloadingModule", None)]
 
 
 def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
@@ -68,7 +68,7 @@ def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):
     graph = result.graph
     leaves = {p.rsplit("/", 1)[-1]: n for p, n in graph.processes.items()}
     move, fill = leaves["MoveToPosition"].binding, leaves["Filling"].binding
-    assert move.role == leaves["Releasing_planarTableShuttle1"].binding.role
+    assert move.role == leaves["Releasing_PlanarShuttle1"].binding.role
     shuttles = graph.roles[move.role]
     assert shuttles.type.endswith("/types/PlanarShuttle") and not shuttles.only
     (index, place), = move.subjects
@@ -85,7 +85,7 @@ def test_the_process_aas_holds_the_graph_and_reads_back_the_same(exported):
     again = read_graph(result.environment)
     assert again.findings == ()
     assert again.graph.to_canonical() == result.graph.to_canonical()
-    process = by_id_short(line, "Vial2mLFillingSliceAAS")
+    process = by_id_short(line, "Vial2mLFillingSlice")
     old = next(s for s in process["submodels"] if s["idShort"] == "ProcessStructure")
     new = next(s for s in result.environment["submodels"] if s["idShort"] == "ProcessStructure")
     assert new["id"] == old["id"] and new["semanticId"] == old["semanticId"]      # the submodel kept, its body new
@@ -151,13 +151,13 @@ def test_the_graph_is_replayed_and_one_that_misses_an_order_or_a_guard_is_refuse
     from pddl_planner.execution.problem import UNIT_KEY, Refused, compile_problem
     from pddl_planner.execution.replay import replay
     reading = read(merged(line))
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
-    compiled = compile_problem(reading, line, by_id_short(line, "Vial2mLAAS"), {(UNIT_KEY, LAB + "HeldBy"): shuttle},
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(reading, line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle},
                                batch=batch)
     plan = solve_plan(compiled)
     steps, before = deorder(compiled, plan)
-    graph, leaves = _graph(steps, before, list(line), by_id_short(line, "Vial2mLFillingSliceAAS"), compiled.product)
+    graph, leaves = _graph(steps, before, list(line), by_id_short(line, "Vial2mLFillingSlice"), compiled.product)
     by_step = {id(step): a for step, a in zip(steps, plan.actions)}
     instances = {path: by_step[id(step)] for path, step in leaves.items()}
     assert replay(compiled, graph, instances, propositional=False) > 0

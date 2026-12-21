@@ -318,7 +318,9 @@ class _Compiler:
     def _type(self, name: str, parent: Optional[str] = None):
         if name not in self.types:
             father = self._type(parent) if parent else (None if name == THING else self._type(THING))
-            self.types[name] = self.up.UserType(name, father)
+            from aas_model.types import TYPES
+            # a kind of a Type AAS is named as that AAS is (FillingModuleType), apart from its instances (FillingModule)
+            self.types[name] = self.up.UserType(f"{name}Type" if name in TYPES else name, father)
         return self.types[name]
 
     def _aas_type(self, name: str):

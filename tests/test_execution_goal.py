@@ -16,9 +16,9 @@ UNIT = 0
 def setting(line):
     from modplan.execution import read
     from pddl_planner.execution.problem import UNIT_KEY
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
-    return read(merged(line)), line, by_id_short(line, "Vial2mLAAS"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    return read(merged(line)), line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch
 
 
 def _good(goal):
@@ -108,7 +108,7 @@ def test_on_filling_alone_the_fond_graph_is_the_same_as_for_the_batchs_goal(sett
     for goal in (None, product_goal(reading, product, steps={"Filling"})):
         compiled = _compiled(setting, goal, FOND)
         exported = export_policy(compiled, solve_policy(compiled), line, reading,
-                                 by_id_short(line, "Vial2mLFillingSliceAAS"))
+                                 by_id_short(line, "Vial2mLFillingSlice"))
         assert exported.findings == ()
         graphs.append(_order(exported.graph))
     # The same but for the shuttle's moves: PR2 does not minimize cost, and on the product's goal its policy first sends
@@ -300,7 +300,7 @@ def whole(whole_line):
     from pddl_planner.execution.goal import product_steps, supply_nest
     from pddl_planner.execution.problem import UNIT_KEY
     reading = read(merged(whole_line))
-    product = by_id_short(whole_line, "Vial2mLAAS")
+    product = by_id_short(whole_line, "Vial2mL")
     return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): supply_nest(reading, product)},
             product_steps(reading, product, delivered=True))
 
@@ -338,7 +338,7 @@ def test_the_whole_lines_policy_scraps_each_nonconforming_unit_and_finishes_the_
     from pddl_planner.execution.problem import FOND, GOAL_ACTION, solve_policy
     policy = solve_policy(_whole(whole, FOND))
     assert policy.is_strong_cyclic
-    used = {r.action_instance.action.name.split("AAS_", 1)[-1] for r in policy.policy
+    used = {r.action_instance.action.name.split("_", 1)[-1] for r in policy.policy
             if not r.action_instance.action.name.startswith(GOAL_ACTION)}
     assert {"Filling", "Stoppering", "Capping", "Inspection", "Rejecting_if_OutOfTolerance", "Rejecting_if_Failed"} <= used
 
@@ -370,19 +370,19 @@ def test_the_whole_lines_policy_is_flat_its_steps_carried_over(whole):
         "Filling": "Step_0000", "Stoppering": "Step_0001", "Capping": "Step_0002", "Inspection": "Step_0003"}
     guarded = {(_short(e.first), _short(e.second), _short(e.outcome)) for e in graph.edges if e.guarded}
     assert guarded == {("Filling", second, "InTolerance") for second in (
-        "MoveToPosition_4", "Occupying_StopperingStation", "Occupying_CappingStation", "Occupying_InspectionStation",
+        "MoveToPosition_4", "Occupying_StopperingModule", "Occupying_CappingModule", "Occupying_InspectionModule",
         "Releasing_FillingModule")} | {
         ("Filling", "MoveToPosition_10", "OutOfTolerance"), ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
-        ("Filling", "Occupying_UnloadingStation", "OutOfTolerance"),
-        ("Inspection", "MoveToPosition_11", "Failed"), ("Inspection", "Releasing_InspectionStation", "Failed"),
-        ("Inspection", "Occupying_UnloadingStation_2", "Failed"),
-        ("Inspection", "MoveToPosition_12", "Passed"), ("Inspection", "Releasing_InspectionStation_2", "Passed"),
-        ("Inspection", "Occupying_UnloadingStation_3", "Passed")}
+        ("Filling", "Occupying_UnloadingModule", "OutOfTolerance"),
+        ("Inspection", "MoveToPosition_11", "Failed"), ("Inspection", "Releasing_InspectionModule", "Failed"),
+        ("Inspection", "Occupying_UnloadingModule_2", "Failed"),
+        ("Inspection", "MoveToPosition_12", "Passed"), ("Inspection", "Releasing_InspectionModule_2", "Passed"),
+        ("Inspection", "Occupying_UnloadingModule_3", "Passed")}
     assert not [p for p in graph.processes if "Stoppering_" in _short(p)]                          # no detour
-    shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_planarTableShuttle1" in e.second}
+    shuttle_released = {_short(e.second): _short(e.first) for e in graph.edges if "Releasing_PlanarShuttle1" in e.second}
     assert len(shuttle_released) == 3 and all(f.startswith(("Unloading", "Rejecting")) for f in shuttle_released.values())
-    assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingStation")} == {
-        "Occupying_LoadingStation": "Loading"}
+    assert {_short(e.first): _short(e.second) for e in graph.edges if e.first.endswith("Occupying_LoadingModule")} == {
+        "Occupying_LoadingModule": "Loading"}
 
 
 @pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
@@ -416,10 +416,10 @@ def test_a_finished_unit_is_delivered_and_starts_in_the_supply_nest_holding_its_
     from pddl_planner.execution.goal import materials, product_goal, supply_nest, supply_nests
     from pddl_planner.execution.sequence import Unsupported
     reading = read(merged(whole_line))
-    product = by_id_short(whole_line, "Vial2mLAAS")
+    product = by_id_short(whole_line, "Vial2mL")
     assert {m.rsplit("/", 1)[-1] for m in materials(product)} == {"Vial2R", "DemoLiquid", "RubberStopper13", "CrimpCap13"}
-    assert {n.rsplit("/", 1)[-1] for n in supply_nests(reading)} == {"InputNestAAS"}
-    assert supply_nest(reading, product).endswith("/InputNestAAS")
+    assert {n.rsplit("/", 1)[-1] for n in supply_nests(reading)} == {"InputNest"}
+    assert supply_nest(reading, product).endswith("/InputNest")
     other = copy.deepcopy(product)
     for submodel in other["submodels"]:
         for element in submodel.get("submodelElements") or ():

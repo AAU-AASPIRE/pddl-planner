@@ -314,7 +314,7 @@ class ProcessAASGenerator:
                 'semantic_id': 'http://www.w3id.org/aau-ra/cssx#MotionSystemCapability',
                 'description': 'Planar motion system for shuttle coordination',
                 'resources': {
-                    'planarTableAAS': planar_table_id
+                    'PlanarTable': planar_table_id
                 }
             }
         

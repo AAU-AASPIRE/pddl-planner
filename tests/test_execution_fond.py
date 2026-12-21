@@ -30,9 +30,9 @@ needs_pr2 = pytest.mark.skipif(not _pr2_built(), reason="PR2 is not built")
 def setting(line):
     from modplan.execution import read
     from pddl_planner.execution.problem import UNIT_KEY
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
-    return read(merged(line)), line, by_id_short(line, "Vial2mLAAS"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    return read(merged(line)), line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch
 
 
 def compile_(setting, formalism, extra=(), replace=None):
@@ -191,7 +191,7 @@ def policy_graph(setting, line):
     from pddl_planner.execution.export import export_policy
     from pddl_planner.execution.problem import FOND, solve_policy
     compiled = compile_(setting, FOND)
-    return export_policy(compiled, solve_policy(compiled), line, setting[0], by_id_short(line, "Vial2mLFillingSliceAAS"))
+    return export_policy(compiled, solve_policy(compiled), line, setting[0], by_id_short(line, "Vial2mLFillingSlice"))
 
 
 def _order(graph):
@@ -207,8 +207,8 @@ def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_gr
     assert _order(policy_graph.graph) == sorted([
         ("Filling", "MoveToPosition_3", "InTolerance"),
         ("Filling", "MoveToPosition_4", "OutOfTolerance"),
-        ("Filling", "Occupying_UnloadingStation", "InTolerance"),
-        ("Filling", "Occupying_UnloadingStation_2", "OutOfTolerance"),
+        ("Filling", "Occupying_UnloadingModule", "InTolerance"),
+        ("Filling", "Occupying_UnloadingModule_2", "OutOfTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule_2", "OutOfTolerance"),
         ("MoveToPosition", "MoveToPosition_2", None),
@@ -216,15 +216,15 @@ def test_the_policy_is_a_graph_with_fillings_outcomes_as_guarded_edges(policy_gr
         ("MoveToPosition_3", "Unloading", None),
         ("MoveToPosition_4", "Rejecting", None),
         ("Occupying_FillingModule", "Filling", None),
-        ("Occupying_UnloadingStation", "Unloading", None),
-        ("Occupying_UnloadingStation_2", "Rejecting", None),
-        ("Occupying_planarTableShuttle1", "MoveToPosition", None),
+        ("Occupying_UnloadingModule", "Unloading", None),
+        ("Occupying_UnloadingModule_2", "Rejecting", None),
+        ("Occupying_PlanarShuttle1", "MoveToPosition", None),
         ("Releasing_FillingModule", "Unloading", None),
         ("Releasing_FillingModule_2", "Rejecting", None),
-        ("Rejecting", "Releasing_UnloadingStation_2", None),
-        ("Rejecting", "Releasing_planarTableShuttle1_2", None),
-        ("Unloading", "Releasing_UnloadingStation", None),
-        ("Unloading", "Releasing_planarTableShuttle1", None)])
+        ("Rejecting", "Releasing_UnloadingModule_2", None),
+        ("Rejecting", "Releasing_PlanarShuttle1_2", None),
+        ("Unloading", "Releasing_UnloadingModule", None),
+        ("Unloading", "Releasing_PlanarShuttle1", None)])
     steps = policy_graph.steps
     assert all(not s.action.startswith("reach_goal_") for s in steps.values())
     scrap = next(s for p, s in steps.items() if p.endswith("/Rejecting"))
@@ -242,7 +242,7 @@ def test_a_policy_that_loops_is_refused_until_repeat_until_is_written(setting, l
     compiled = compile_problem(reading, line, product, initial, capabilities=[*capabilities, loop], batch=batch,
                                formalism=FOND)
     with pytest.raises(Refused, match="loops"):
-        export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))
+        export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
 
 
 
@@ -253,7 +253,7 @@ def test_the_goal_reached_is_cleared_by_each_step_that_changes_what_a_disjunct_r
     clearing = sorted(a.name for a in compiled.problem.actions
                       if any(e.fluent.fluent().name == "goal_reached_0" and e.value.is_false() for e in a.effects))
     assert clearing and all(n.endswith(("Filling", "Rejecting", "Unloading")) for n in clearing), clearing
-    assert "FillingModuleAAS_Filling" in clearing
+    assert "FillingModule_Filling" in clearing
 
 
 @needs_pr2
@@ -289,4 +289,4 @@ def test_a_unit_whose_goal_holds_already_is_refused_by_name(setting, line):
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "Rejected"): True}, batch=batch,
                                formalism=FOND)
     with pytest.raises(Refused, match="holds already"):
-        export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))
+        export_policy(compiled, solve_policy(compiled), line, reading, by_id_short(line, "Vial2mLFillingSlice"))

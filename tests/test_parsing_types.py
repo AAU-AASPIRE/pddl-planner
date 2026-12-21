@@ -21,7 +21,7 @@ class ParsingTypeInferenceTests(unittest.TestCase):
             "keys": [
                 {
                     "type": "AssetAdministrationShell",
-                    "value": "https://smartproductionlab.aau.dk/aas/InspectionStationAAS",
+                    "value": "https://smartproductionlab.aau.dk/aas/InspectionModule",
                 },
                 {
                     "type": "Submodel",
@@ -95,7 +95,7 @@ class ParsingTypeInferenceTests(unittest.TestCase):
                                 "keys": [
                                     {
                                         "type": "AssetAdministrationShell",
-                                        "value": "https://example.org/aas/planarShuttle1AAS",
+                                        "value": "https://example.org/aas/PlanarShuttle1",
                                     }
                                 ],
                             },
@@ -108,7 +108,7 @@ class ParsingTypeInferenceTests(unittest.TestCase):
         parse_problem(problem, parsed)
 
         self.assertEqual(len(parsed.objects), 1)
-        self.assertEqual(parsed.objects[0]["declared_type"], "planarShuttle1AAS")
+        self.assertEqual(parsed.objects[0]["declared_type"], "PlanarShuttle1")
 
     def test_problem_object_order_self_reference_infers_order_type(self):
         parsed = _ParsedSource(aas_id="https://example.org/aas/MIM8AAS", aas_name="MIM8AAS")

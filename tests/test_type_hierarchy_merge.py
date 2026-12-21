@@ -25,7 +25,7 @@ class TypeHierarchyInferenceTests(unittest.TestCase):
             "actions": [
                 {
                     "key": "Action1",
-                    "parameters": [{"name": "r", "type": "planarTableShuttle1AAS"}],
+                    "parameters": [{"name": "r", "type": "PlanarShuttle1"}],
                     "preconditions": [
                         {
                             "kind": "atom",
@@ -46,8 +46,8 @@ class TypeHierarchyInferenceTests(unittest.TestCase):
         parent_map = infer_type_parent_map(merged, warnings)
 
         # Specific AAS type should inherit semantic class, not the other way around.
-        self.assertEqual(parent_map.get("planarTableShuttle1AAS"), "Resource")
-        self.assertNotEqual(parent_map.get("Resource"), "planarTableShuttle1AAS")
+        self.assertEqual(parent_map.get("PlanarShuttle1"), "Resource")
+        self.assertNotEqual(parent_map.get("Resource"), "PlanarShuttle1")
 
     def test_build_type_map_uses_thing_root_and_aliases_entity(self):
         def fake_user_type(name, father=None):

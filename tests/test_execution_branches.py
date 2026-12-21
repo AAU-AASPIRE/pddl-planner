@@ -21,7 +21,7 @@ def slice_problem(whole_line):
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem
     line = whole_line
     reading = read(merged(line))
-    product = by_id_short(line, "Vial2mLAAS")
+    product = by_id_short(line, "Vial2mL")
     source = supply_nest(reading, product)
     steps = product_steps(reading, product, delivered=True)
     compile_with = lambda assume: compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source},  # noqa: E731
@@ -44,8 +44,8 @@ def test_a_release_follows_the_last_use_and_an_occupying_precedes_the_first(slic
     from pddl_planner.execution.problem import cheapest
     compiled = slice_problem[0]({})
     names = [a.action.name for a in held_briefly(compiled, solve_plan(cheapest(compiled), "enhsp-opt")).actions]
-    assert names.index("FillingModuleAAS_Releasing") == names.index(next(n for n in names if n.startswith("FillingModuleAAS_Filling"))) + 1
-    assert names.index("FillingModuleAAS_Occupying") + 1 == names.index(next(n for n in names if n.startswith("FillingModuleAAS_Filling")))
+    assert names.index("FillingModule_Releasing") == names.index(next(n for n in names if n.startswith("FillingModule_Filling"))) + 1
+    assert names.index("FillingModule_Occupying") + 1 == names.index(next(n for n in names if n.startswith("FillingModule_Filling")))
 
 
 def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_edges(slice_problem):
@@ -53,8 +53,8 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
     compile_with, reading, line = slice_problem
     segments = plan_branches(compile_with)
     assert [s.outcome and s.outcome.id for s in segments] == [None, "OutOfTolerance", "Failed"]
-    assert segments[1].parent == 0 and segments[0].plan.actions[segments[1].guard].action.name.startswith("FillingModuleAAS_Filling")
-    result = export_branches(segments, line, reading, by_id_short(line, "Vial2mLFillingSliceAAS"))
+    assert segments[1].parent == 0 and segments[0].plan.actions[segments[1].guard].action.name.startswith("FillingModule_Filling")
+    result = export_branches(segments, line, reading, by_id_short(line, "Vial2mLFillingSlice"))
     assert not [f for f in result.findings if f.severity == "error"]
     after = {(e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
              for e in result.graph.edges if e.first.endswith("/Filling")}

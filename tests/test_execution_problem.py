@@ -16,11 +16,11 @@ pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP need
 def slice_(line):
     from modplan.execution import read
     reading = read(merged(line))
-    product = by_id_short(line, "Vial2mLAAS")
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    module = by_id_short(line, "FillingModuleAAS")
+    product = by_id_short(line, "Vial2mL")
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    module = by_id_short(line, "FillingModule")
     place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.Fill"
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     return reading, line, product, shuttle, module["assetAdministrationShells"][0]["id"], place, batch
 
 

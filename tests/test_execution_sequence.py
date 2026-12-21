@@ -21,7 +21,7 @@ def vial() -> dict:
     sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
-        return example_line.products()["Vial2mLAAS"]
+        return example_line.products()["Vial2mL"]
     finally:
         sys.path.remove(str(EXAMPLES))
 

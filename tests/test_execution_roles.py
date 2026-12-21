@@ -14,8 +14,8 @@ from conftest import by_id_short, merged
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 AAS = "https://smartproductionlab.aau.dk/aas/"
-ROLES = {"planarTableShuttle1AAS": "role/ShuttleA", "FillingModuleAAS": "role/FillingModule",
-         "UnloadingStationAAS": "role/UnloadingStation"}
+ROLES = {"PlanarShuttle1": "role/ShuttleA", "FillingModule": "role/FillingModule",
+         "UnloadingModule": "role/UnloadingModule"}
 pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
 
 
@@ -28,11 +28,11 @@ def planned(line):
     for instance, role in ROLES.items():
         text = text.replace(AAS + instance, AAS + role)
     envs = json.loads(text)
-    spare = json.loads(json.dumps(by_id_short(envs, "planarTableShuttle1AAS")).replace(AAS + "role/ShuttleA", AAS + "role/ShuttleB"))
+    spare = json.loads(json.dumps(by_id_short(envs, "PlanarShuttle1")).replace(AAS + "role/ShuttleA", AAS + "role/ShuttleB"))
     spare["assetAdministrationShells"][0]["idShort"] = "ShuttleB"
     envs.append(spare)
-    batch = by_id_short(envs, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
-    compiled = compile_problem(read(merged(envs)), envs, by_id_short(envs, "Vial2mLAAS"),
+    batch = by_id_short(envs, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(read(merged(envs)), envs, by_id_short(envs, "Vial2mL"),
                                {(UNIT_KEY, LAB + "HeldBy"): AAS + "role/ShuttleA"}, batch=batch)
     return deorder(compiled, solve_plan(compiled))
 
@@ -58,7 +58,7 @@ def test_the_roles_plan_is_the_instances_plan_and_leaves_the_spare_unused(planne
     assert [(role(s.capability.aas), s.capability.path.rsplit("/", 1)[-1]) for s in steps if s.capability.meaning not in
             (LAB + "Occupying", LAB + "Releasing")] == [
         ("ShuttleA", "MoveToPosition"), ("FillingModule", "Filling"), ("ShuttleA", "MoveToPosition"),
-        ("UnloadingStation", "Unloading")]
+        ("UnloadingModule", "Unloading")]
     used = {role(s.capability.aas) for s in steps} | {role(str(v)) for s in steps for v in s.bound.values()}
     assert "ShuttleB" not in used
 
@@ -66,11 +66,11 @@ def test_the_roles_plan_is_the_instances_plan_and_leaves_the_spare_unused(planne
 def test_occupancy_spans_overlap_at_the_hand_overs(planned):
     steps, before = planned
     found = spans(steps)
-    assert set(found) == {"ShuttleA", "FillingModule", "UnloadingStation"}
+    assert set(found) == {"ShuttleA", "FillingModule", "UnloadingModule"}
     occupy = {r: steps[a] for r, (a, _) in found.items()}
     release = {r: b for r, (_, b) in found.items()}
     # the station is occupied (and takes the vial) before the shuttle is released: the two spans overlap
-    station = found["UnloadingStation"][0]
+    station = found["UnloadingModule"][0]
     assert (station, release["ShuttleA"]) in before and occupy["ShuttleA"] is not None
 
 

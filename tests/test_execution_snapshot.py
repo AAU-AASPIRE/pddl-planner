@@ -37,8 +37,8 @@ def _at(ds, subject, x, y):
 
 
 def _ids(line):
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    module = by_id_short(line, "FillingModuleAAS")
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    module = by_id_short(line, "FillingModule")
     place = next(s["id"] for s in module["submodels"] if s["idShort"] == "Variables") + "#Measurements.Coordinates.Fill"
     return shuttle, place
 
@@ -64,8 +64,8 @@ def test_the_plan_starts_from_where_the_store_says_the_shuttle_is(line, store):
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
     from pddl_planner.execution.snapshot import snapshot
     shuttle, place = _ids(line)
-    reading, product = read(merged(line)), by_id_short(line, "Vial2mLAAS")
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    reading, product = read(merged(line)), by_id_short(line, "Vial2mL")
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     entry = {(UNIT_KEY, LAB + "HeldBy"): shuttle}
 
     def plan():

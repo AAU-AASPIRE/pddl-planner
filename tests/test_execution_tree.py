@@ -13,7 +13,7 @@ from conftest import by_id_short, merged
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 STATE = "https://smartproductionlab.aau.dk/state"
 UNIT = "urn:uuid:00000000-0000-0000-0000-000000000001"
-TASK = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS/tasks/00000000-0000-0000-0000-000000000001"  # its task (D50)
+TASK = "https://smartproductionlab.aau.dk/aas/Vial2mLProcess/tasks/00000000-0000-0000-0000-000000000001"  # its task (D50)
 pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
 
 
@@ -23,15 +23,15 @@ def planned(line):
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
     from pddl_planner.execution.tree import tree
     reading = read(merged(line))
-    product = by_id_short(line, "Vial2mLAAS")
-    shuttle = by_id_short(line, "planarTableShuttle1AAS")["assetAdministrationShells"][0]["id"]
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
+    product = by_id_short(line, "Vial2mL")
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     return tree(compiled, solve(compiled), line, product, reading), shuttle, line
 
 
 def _step(t, action: str) -> str:
-    """The number of the tree's step for an action (`FillingModuleAAS_Filling`): the planner's order decides it."""
+    """The number of the tree's step for an action (`FillingModule_Filling`): the planner's order decides it."""
     return next(a.get("name")[:2] for a in t.xml.find("BehaviorTree/Sequence").findall("SubTree")
                 if a.get("name")[3:] == action)
 
@@ -39,7 +39,7 @@ def _step(t, action: str) -> str:
 def test_one_leaf_template_per_action_with_the_skill_the_controller_checks(planned):
     from pddl_planner.execution.skill import _element, call_hash
     t, shuttle, line = planned
-    pinned = call_hash(_element(by_id_short(line, "FillingModuleAAS"),
+    pinned = call_hash(_element(by_id_short(line, "FillingModule"),
                                 "CapabilityDescription/OfferedCapabilities/Filling/CapabilityRelations/Call"))
     unit = t.xml.find("BehaviorTree/Sequence")
     assert [c.get("name") for c in unit][0] == "Admit the unit"
@@ -47,18 +47,18 @@ def test_one_leaf_template_per_action_with_the_skill_the_controller_checks(plann
     actions = unit.findall("SubTree")
     assert all(a.get("_autoremap") == "true" and a.get("node") == a.get("name") for a in actions)
     assert sorted(a.get("name")[3:] for a in actions) == sorted([
-        "planarTableShuttle1AAS_Occupying", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Occupying",
-        "FillingModuleAAS_Filling", "planarTableShuttle1AAS_MoveToPosition", "FillingModuleAAS_Releasing", "UnloadingStationAAS_Occupying",
-        "UnloadingStationAAS_Unloading", "UnloadingStationAAS_Releasing", "planarTableShuttle1AAS_Releasing"])
+        "PlanarShuttle1_Occupying", "PlanarShuttle1_MoveToPosition", "FillingModule_Occupying",
+        "FillingModule_Filling", "PlanarShuttle1_MoveToPosition", "FillingModule_Releasing", "UnloadingModule_Occupying",
+        "UnloadingModule_Unloading", "UnloadingModule_Releasing", "PlanarShuttle1_Releasing"])
     # every port given, "" where the step has nothing (BT.CPP 4.11.2 applies no empty default under _autoremap)
     ports = {"node", "resource", "role", "bindings", "pre", "start", "start_awaits", "invariant", "post", "capability",
              "subjects", "call", "parameters", "results", "outcomes", "planned"}
     assert all(ports <= set(a.keys()) for a in actions)
-    n = _step(t, "FillingModuleAAS_Filling")
+    n = _step(t, "FillingModule_Filling")
     fill = next(a for a in actions if a.get("name").startswith(n))
     names = [nm.get("name") for nm in unit.iter() if nm.get("name")]
     assert len(names) == len(set(names))                                    # BT.CPP keys nodes by name
-    assert fill.get("ID") == "Leaf" and fill.get("resource").endswith("FillingModuleAAS")
+    assert fill.get("ID") == "Leaf" and fill.get("resource").endswith("FillingModule")
     assert fill.get("pre").startswith("ASK") and fill.get("invariant").startswith("ASK")
     # The hash of the Call the planner checked, and where the needle goes: 100 - 30 - 35 + 5 (the rim as the product states it).
     assert fill.get("call") == pinned and json.loads(fill.get("parameters")) == [{"name": "InsertPosition", "value": 40.0}]
@@ -267,8 +267,8 @@ def store(planned):
     lab = rdflib.Namespace(LAB)
     # What the DMP projects: the shuttle 1 mm from the module's fill point, the unloading station's processing point
     # (its robot takes the unit there; a move puts the shuttle at it, ``_Run``); the vocabulary's tolerance, 5 mm.
-    for subject, x, y in ((point("FillingModuleAAS", "Fill"), 120.0, 240.0), (shuttle, 121.0, 240.0),
-                          (point("UnloadingStationAAS", "Process"), 480.0, 300.0)):
+    for subject, x, y in ((point("FillingModule", "Fill"), 120.0, 240.0), (shuttle, 121.0, 240.0),
+                          (point("UnloadingModule", "Process"), 480.0, 300.0)):
         state.add((rdflib.URIRef(subject), lab.AbsoluteX, rdflib.Literal(x)))
         state.add((rdflib.URIRef(subject), lab.AbsoluteY, rdflib.Literal(y)))
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
@@ -306,11 +306,11 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     # And it released what it occupied: neither the module, the unloading station nor the shuttle serves it any more,
     # and the unit has left the line: in a nest at the unloading station (D51 (2); the batch's hand-written goal does not
     # say which, the goal generated with the order's places would).
-    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModuleAAS"), lab.OccupiedBy) is None
-    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/UnloadingStationAAS"), lab.OccupiedBy) is None
+    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/FillingModule"), lab.OccupiedBy) is None
+    assert state.value(rdflib.URIRef("https://smartproductionlab.aau.dk/aas/UnloadingModule"), lab.OccupiedBy) is None
     assert state.value(rdflib.URIRef(shuttle), lab.OccupiedBy) is None
     assert state.value(state.value(unit, lab.HeldBy), lab.MountedAt) == rdflib.URIRef(
-        "https://smartproductionlab.aau.dk/aas/UnloadingStationAAS")
+        "https://smartproductionlab.aau.dk/aas/UnloadingModule")
     assert float(state.value(unit, lab.FillWeight)) == 2.02
     assert float(state.value(unit, lab.RimHeight)) == 35.0                 # admitted: a constant of the vial a Call reads
     # Each value has one provenance record, keyed as the DMP keys it: the last write's writer, time and call.
@@ -319,7 +319,7 @@ def test_the_tree_runs_on_the_store_and_reaches_the_goal(planned, store):
     record = rdflib.URIRef("urn:dmp:state:" + hashlib.sha256(f"{UNIT}\n{LAB}ContentVolume".encode()).hexdigest())
     assert prov.value(record, rec.subject) == unit and prov.value(record, rec.property) == lab.ContentVolume
     calls = [name for name, _ in run.log if name.endswith(" call")]
-    filled = calls.index(f"{_step(t, 'FillingModuleAAS_Filling')} FillingModuleAAS_Filling call") + 1
+    filled = calls.index(f"{_step(t, 'FillingModule_Filling')} FillingModule_Filling call") + 1
     assert str(prov.value(record, rec.writer)) == WRITER and prov.value(record, rec.source) == rdflib.URIRef(f"urn:uuid:call-{filled}")
     assert len(list(prov.triples((record, rec.time, None)))) == 1
 
@@ -330,33 +330,33 @@ def test_a_shuttle_away_from_the_place_stops_the_unit(planned, store):
     state.set((rdflib.URIRef(shuttle), rdflib.URIRef(LAB + "AbsoluteX"), rdflib.Literal(200.0)))
     run = _Run(store, arrives=False)                                        # it does not get to the fill point
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    move = _step(t, 'planarTableShuttle1AAS_MoveToPosition')
-    assert run.log[-1] == (f"{move} planarTableShuttle1AAS_MoveToPosition call: End shown", False)
+    move = _step(t, 'PlanarShuttle1_MoveToPosition')
+    assert run.log[-1] == (f"{move} PlanarShuttle1_MoveToPosition call: End shown", False)
 
 
 def test_a_claim_the_resource_refuses_for_another_unit_is_made_again(planned, store):
     """Several units run at once, each planned as if alone: the shuttle refuses the claim while another unit has it
     (NotPermitted, open question 24), and the tree waits until it is free and claims it again (OccupyLeaf)."""
     t, shuttle, _ = planned
-    s = _step(t, "planarTableShuttle1AAS_Occupying")
-    claim = t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{s} planarTableShuttle1AAS_Occupying']")
+    s = _step(t, "PlanarShuttle1_Occupying")
+    claim = t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{s} PlanarShuttle1_Occupying']")
     assert (claim.get("ID"), claim.get("occupies"), claim.get("wait_ms")) == ("OccupyLeaf", shuttle, "900000")
-    call = f"{s} planarTableShuttle1AAS_Occupying call"
+    call = f"{s} PlanarShuttle1_Occupying call"
     run = _Run(store, refused={call: ["NotPermitted", "NotPermitted"]})
     assert run.tick(t.xml.find("BehaviorTree/Sequence")), "\n".join(map(str, run.log))
     assert [entry for entry in run.log if entry[0] == call] == [(call, False), (call, False), (call, True)]
     # Only claims wait: the module's OccupiedBy is asserted in this example, so its Occupying is called as it is.
-    m = _step(t, "FillingModuleAAS_Occupying")
-    assert t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{m} FillingModuleAAS_Occupying']").get("ID") == "Leaf"
+    m = _step(t, "FillingModule_Occupying")
+    assert t.xml.find(f"BehaviorTree/Sequence/SubTree[@name='{m} FillingModule_Occupying']").get("ID") == "Leaf"
 
 
 def test_a_claim_that_fails_otherwise_fails_the_unit(planned, store):
     t, *_ = planned
-    s = _step(t, "planarTableShuttle1AAS_Occupying")
-    run = _Run(store, refused={f"{s} planarTableShuttle1AAS_Occupying call": ["NotReady"]})
+    s = _step(t, "PlanarShuttle1_Occupying")
+    run = _Run(store, refused={f"{s} PlanarShuttle1_Occupying call": ["NotReady"]})
     assert not run.tick(t.xml.find("BehaviorTree/Sequence"))
-    assert run.log[-1] == (f"{s} planarTableShuttle1AAS_Occupying Claimed", False)
-    assert sum(name == f"{s} planarTableShuttle1AAS_Occupying call" for name, _ in run.log) == 1
+    assert run.log[-1] == (f"{s} PlanarShuttle1_Occupying Claimed", False)
+    assert sum(name == f"{s} PlanarShuttle1_Occupying call" for name, _ in run.log) == 1
 
 
 def test_an_outcome_the_plan_did_not_choose_writes_its_effects_and_fails(planned, store):
@@ -374,12 +374,12 @@ def test_the_process_aas_carries_the_tree_where_the_controller_looks(planned):
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem
     t, shuttle, line = planned
     from modplan.execution import read
-    batch = by_id_short(line, "Vial2mLBatch0001AAS")["assetAdministrationShells"][0]["id"]
-    compiled = compile_problem(read(merged(line)), line, by_id_short(line, "Vial2mLAAS"),
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(read(merged(line)), line, by_id_short(line, "Vial2mL"),
                                {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
-    process_id = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS"
+    process_id = "https://smartproductionlab.aau.dk/aas/Vial2mLProcess"
     stale = {"modelType": "Submodel", "id": process_id + "/submodels/OldPolicy", "idShort": "Policy"}
-    process = {"assetAdministrationShells": [{"modelType": "AssetAdministrationShell", "id": process_id, "idShort": "Vial2mLProcessAAS",
+    process = {"assetAdministrationShells": [{"modelType": "AssetAdministrationShell", "id": process_id, "idShort": "Vial2mLProcess",
                                               "assetInformation": {"assetKind": "Instance", "globalAssetId": process_id + "/asset"},
                                               "submodels": [{"type": "ModelReference", "keys": [{"type": "Submodel", "value": stale["id"]}]}]}],
                "submodels": [stale], "conceptDescriptions": []}

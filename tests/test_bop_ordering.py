@@ -305,8 +305,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "LoadingStationAAS",
-                    "sources": [("loading", "LoadingStationAAS")],
+                    "source_name": "LoadingModule",
+                    "sources": [("loading", "LoadingModule")],
                 },
                 {
                     "key": "RunUnloading",
@@ -317,8 +317,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "UnloadingStationAAS",
-                    "sources": [("unloading", "UnloadingStationAAS")],
+                    "source_name": "UnloadingModule",
+                    "sources": [("unloading", "UnloadingModule")],
                 },
                 {
                     "key": "OccupyLoading",
@@ -329,8 +329,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "LoadingStationAAS",
-                    "sources": [("loading", "LoadingStationAAS")],
+                    "source_name": "LoadingModule",
+                    "sources": [("loading", "LoadingModule")],
                 },
                 {
                     "key": "OccupyUnloading",
@@ -341,8 +341,8 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": [],
                     "action_kind": "Action",
-                    "source_name": "UnloadingStationAAS",
-                    "sources": [("unloading", "UnloadingStationAAS")],
+                    "source_name": "UnloadingModule",
+                    "sources": [("unloading", "UnloadingModule")],
                 },
             ],
             "objects": [
