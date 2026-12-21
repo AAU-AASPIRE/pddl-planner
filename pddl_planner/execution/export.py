@@ -262,7 +262,7 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
           instances: list) -> Exported:
     """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over."""
     from dataclasses import replace
-    graph, leaves, names = _built(steps, pairs, envs, process, compiled.product)
+    graph, leaves, names = _built(steps, pairs, envs, process, compiled.product, compiled.named)
     processes, origin = dict(graph.processes), {path: None for path in graph.processes}
     product_steps = _product_steps(compiled, process)
     carried = set()
@@ -285,11 +285,12 @@ def _graph(steps: list[Step], before: set, envs: list[dict], process: dict, prod
     return graph, leaves
 
 
-def _built(steps: list[Step], pairs: list, envs: list[dict], process: dict, product: str = ""):
+def _built(steps: list[Step], pairs: list, envs: list[dict], process: dict, product: str = "",
+           named: frozenset = frozenset()):
     from modplan.execution.graph import Graph
     shell, submodel = _structure(process)
     names = _names(steps)
-    roles = _Roles(envs)
+    roles = _Roles(envs, named)
     processes, leaves = _leaves(steps, names, envs, roles=roles, product=product)
     return Graph(shell, submodel, STRUCTURE, processes, tuple(_edges(pairs, names)), roles=roles.all()), leaves, names
 
@@ -355,11 +356,12 @@ def _leaves(steps: list[Step], names: dict, envs: list[dict], roles: Optional["_
 
 class _Roles:
     """The roles of the plan's instances (D53 (4)): one per instance, by the type it is derived from (or restricted to it
-    where it names none), named after the instance without its number; roles of one type distinct from each other, as
-    the plan chose other instances for them."""
+    where it names none, or where the goal names it: ``fixed``, as a task's goal names the resources it is about, D64
+    (4)), named after the instance without its number; roles of one type distinct from each other, as the plan chose
+    other instances for them."""
 
-    def __init__(self, envs: list[dict]):
-        self.envs, self.named, self.of_aas = envs, {}, {}
+    def __init__(self, envs: list[dict], fixed: frozenset = frozenset()):
+        self.envs, self.named, self.of_aas, self.fixed = envs, {}, {}, fixed
 
     def of(self, aas: str) -> str:
         if aas in self.of_aas:
@@ -373,7 +375,7 @@ class _Roles:
         name, n = base, 2
         while name in self.named:
             name, n = f"{base}_{n}", n + 1
-        self.named[name] = Role(name, derived or None, () if derived else (aas,))
+        self.named[name] = Role(name, derived or None, () if derived and aas not in self.fixed else (aas,))
         self.of_aas[aas] = name
         return name
 

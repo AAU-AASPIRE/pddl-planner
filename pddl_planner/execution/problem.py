@@ -84,6 +84,7 @@ class Compiled:
     formalism: str = PDDL21_NUMERIC
     unit: dict = field(default_factory=dict)            # the unit's initial values: property -> value (admission)
     product: str = ""                                   # the id of the product's AAS (what the unit's constants are read from)
+    named: frozenset = frozenset()                      # the AASs the goal names (its fixed subjects): not interchangeable
 
 
 @dataclass(frozen=True)
@@ -648,7 +649,8 @@ class _Compiler:
         unit = self._initial()
         self._fold_static()
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit,
-                        product=self.product["assetAdministrationShells"][0]["id"])
+                        product=self.product["assetAdministrationShells"][0]["id"],
+                        named=frozenset(g.target for g in self._goal.subjects if isinstance(g, m.FixedSubject)))
 
     def _fold_static(self):
         """Each ground precondition atom on a fluent no action changes, replaced by its initial value (static facts: what

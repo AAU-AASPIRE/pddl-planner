@@ -61,3 +61,5 @@ def test_aborted_ones_are_cleared_first_and_the_plan_exports_as_a_graph(line):
     exported = export(compiled, plan, envs, reading, model.environment(process))
     assert exported.findings == () and exported.replayed > 0
     assert len(exported.graph.processes) == 6
+    # The resources the goal names are its own, not interchangeable: each role restricted to its instance.
+    assert sorted(r.only for r in exported.graph.roles.values()) == sorted([(table,), (shuttle,)])
