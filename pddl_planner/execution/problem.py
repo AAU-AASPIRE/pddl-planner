@@ -899,8 +899,10 @@ class _Compiler:
         for prop, k in self.knowledge.items():          # the unit's initial values, from its type's Knowledge
             if k.subject is None and k.initial is not None and prop in self.fluents:
                 values[(UNIT_KEY, prop)] = k.initial.value
-        for k in self.reading.knowledge:                # a resource's asserted values (a nest's MountedAt, D51 (2))
-            if k.subject == k.aas and k.initial is not None and k.kind == "asserted" and k.property in self.fluents:
+        for k in self.reading.knowledge:                # a resource's asserted values (a nest's MountedAt, D51 (2)), and the
+            # nominal values of what it reports (its PackML state and unit mode, D64): a plan of types assumes a resource as
+            # its Knowledge says it starts; the executor checks the store before each step
+            if k.subject == k.aas and k.initial is not None and k.kind in ("asserted", "observed") and k.property in self.fluents:
                 values[(k.aas, k.property)] = k.initial.value
         values.update(self.initial)
         for prop, (fluent, kind) in self.fluents.items():
