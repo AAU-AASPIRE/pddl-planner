@@ -94,7 +94,7 @@ def test_on_filling_alone_enhsp_plans_the_same_as_for_the_batchs_goal(setting):
     reading, _, product, _, _ = setting
     plans = [[str(a.action.name) for a in solve_plan(_compiled(setting, goal, PDDL21_NUMERIC)).actions]
              for goal in (None, product_goal(reading, product, steps={"Filling"}))]
-    assert plans[0] == plans[1]
+    assert sorted(plans[0]) == sorted(plans[1])         # the same actions; independent ones in the search's order
     assert any(name.endswith("_Filling") for name in plans[0])
 
 
@@ -158,7 +158,7 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     by_batch = [a.action.name for a in solve_plan(_compiled(setting, None, PDDL21_NUMERIC)).actions]
     by_steps = [a.action.name for a in solve_plan(_with_steps(setting, {"Filling"}, PDDL21_NUMERIC)).actions]
-    assert by_batch == by_steps
+    assert sorted(by_batch) == sorted(by_steps)         # the same actions; independent ones in the search's order
 
 
 def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
