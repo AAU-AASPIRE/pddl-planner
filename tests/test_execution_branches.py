@@ -62,3 +62,31 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
     rejecting = {p for p, o in after if o == "OutOfTolerance"}
     assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
     assert sum(p.rsplit("/", 1)[-1].startswith("Rejecting") for p in result.graph.processes) == 2   # each rejects the unit
+
+
+def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):
+    """Amended 21 Dec: an Occupying no earlier than the step before it may start, so it runs while the unit's current
+    operation does (Capping's claim during Stoppering), still before the move into its place; a Releasing nothing is
+    ordered after runs beside the guarded step (the loading station released while the vial fills)."""
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    edges = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in result.graph.edges}
+    after: dict[str, set] = {}
+    for a, b in edges:
+        after.setdefault(a, set()).add(b)
+
+    def reaches(a, b):
+        stack, seen = [a], set()
+        while stack:
+            x = stack.pop()
+            for y in after.get(x, ()):
+                if y == b:
+                    return True
+                if y not in seen:
+                    seen.add(y)
+                    stack.append(y)
+        return False
+    assert not reaches("Stoppering", "Occupying_CappingModule") and not reaches("Occupying_CappingModule", "Stoppering")
+    assert reaches("Occupying_CappingModule", "MoveToPosition_4")
+    assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")

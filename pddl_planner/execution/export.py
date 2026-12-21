@@ -195,15 +195,14 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
         # An Occupying between the steps the plan ran around it (before the move in), a Releasing after the step before
         # it (the move out): a claim made when the unit is about to come, not as soon as the order allows, and the
         # place held until the shuttle has left it (D58: a resource held as briefly as the plan allows, in the graph too).
-        kinds = [getattr(step.capability, "meaning", None) for step in found]
-        before = _closed(before | {(i - 1, i) for i, kind in enumerate(kinds) if i > 0 and kind in (OCCUPYING, RELEASING)}
-                         | {(i, i + 1) for i, kind in enumerate(kinds) if i + 1 < len(found) and kind == OCCUPYING})
+        before = _claims(found, before)
+        order = _guarded(found, before)
         base = offset[k] = len(steps)
         steps += found
         instances += list(segment.plan.actions)
-        pairs += [(base + i, base + j, g) for i, j, g in _pairs(found, before)]
+        pairs += [(base + i, base + j, g) for i, j, g in _pairs(found, order)]
         if segment.parent is not None:
-            first = [i for i in range(len(found)) if not any((h, i) in before for h in range(len(found)))]
+            first = [i for i in range(len(found)) if not any((h, i) in order for h in range(len(found)))]
             pairs += [(offset[segment.parent] + segment.guard, base + i, segment.outcome.meaning) for i in first]
     pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
     return _flat(segments[0].compiled, steps, pairs, list(envs), process, reading, instances)
@@ -299,18 +298,53 @@ def _process(name: str) -> str:
     return f"{STRUCTURE}/Processes/{name}"
 
 
-def _pairs(steps: list[Step], before: set) -> list[tuple]:
-    """The plan's direct order, (i, j, the outcome of i that guards it or None)."""
+def _claims(steps: list[Step], before: set) -> set:
+    """The deordered plan's order with the holds the graph keeps (D58 (5), D59 (3), amended 21 Dec): an Occupying before
+    the step the plan ran after it (the move into the resource's place, or its first use), and no earlier than the step
+    the plan ran before it may start (after that step's predecessors), so a claim is made while the unit's current
+    operation runs and a wait for the resource overlaps that operation instead of following it; a Releasing after the
+    step before it (the move out of the resource's place)."""
+    kinds = [getattr(step.capability, "meaning", None) for step in steps]
+    order = set(before)
+    for i, kind in enumerate(kinds):
+        if kind == OCCUPYING:
+            if i + 1 < len(steps):
+                order.add((i, i + 1))
+            if i > 0:
+                order |= {(k, i) for k, j in before if j == i - 1}
+        elif kind == RELEASING and i > 0:
+            order.add((i - 1, i))
+    return _closed(order)
+
+
+def _guarded(steps: list[Step], before: set) -> set:
+    """The order with each guarded step's place fixed (closed). A step whose outcome the plan assumed guards the edges
+    after it, and a node runs when one edge into it holds (17.2), so a step beside it with a step after it could lead
+    past the guard: a step the plan ran after the guarded step is ordered after it; one the plan ran before it is ordered
+    before it, unless nothing is ordered after it (amended 21 Dec): then it runs beside the guarded step and leads
+    nowhere (a station released while the next one fills). The replay checks that it interferes with no order."""
     kept = list(range(len(steps)))
     order = set(before)
-    # A step whose outcome the plan assumed guards the edges after it. A node runs when one edge into it holds (17.2), so
-    # a step beside it could lead past the guard: each is ordered as the plan ran it, before or after the guarded step.
-    guards = {i: steps[i].outcome.meaning for i in kept if steps[i].outcome is not None}
-    for g in sorted(guards):
+    guards = sorted(i for i in kept if steps[i].outcome is not None)
+    for g in guards:
         for p in kept:
-            if p != g and (p, g) not in order and (g, p) not in order:
-                order.add((p, g) if p < g else (g, p))
+            if p == g or (p, g) in order or (g, p) in order:
+                continue
+            if p > g:
+                order.add((g, p))
+                continue
+            if any((p, j) in order for j in kept):
+                order.add((p, g))
         order = _closed(order)
+    return order
+
+
+def _pairs(steps: list[Step], before: set) -> list[tuple]:
+    """The plan's direct order, (i, j, the outcome of i that guards it or None), with each guarded step's place fixed
+    (``_guarded``)."""
+    kept = list(range(len(steps)))
+    order = _guarded(steps, before)
+    guards = {i: steps[i].outcome.meaning for i in kept if steps[i].outcome is not None}
     direct = sorted((i, j) for i, j in order if not any((i, k) in order and (k, j) in order for k in kept))
     return [(i, j, guards.get(i)) for i, j in direct]
 
