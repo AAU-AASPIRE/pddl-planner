@@ -860,8 +860,32 @@ class _Compiler:
                 self.problem.add_goal(condition)
         self._released()
         unit = self._initial()
+        if not self.fond:
+            self._fold_static()
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit,
                         product=self.product["assetAdministrationShells"][0]["id"])
+
+    def _fold_static(self):
+        """Each ground precondition atom on a fluent no action changes, replaced by its initial value (static facts: what
+        the plan assumes of a resource, its PackML state and mode, D64). It means the same; ENHSP (0.1.1) needs it: an
+        action whose precondition has such an atom outside a disjunction it takes for never applicable, the atom true in
+        the initial state or not, and proves the problem unsolvable."""
+        problem = self.problem
+        changed = {e.fluent.fluent() for a in problem.actions for e in a.effects}
+        changed |= {e.fluent.fluent() for a in problem.actions for e in getattr(a, "conditional_effects", [])}
+        env = problem.environment
+        for action in problem.actions:
+            kept = []
+            for pre in action.preconditions:
+                found = {f: problem.initial_value(f) for f in env.free_vars_extractor.get(pre)
+                         if f.fluent() not in changed and all(a.is_object_exp() for a in f.args)}
+                folded = env.simplifier.simplify(pre.substitute(found)) if found else pre
+                if not folded.is_true():
+                    kept.append(folded)
+            if len(kept) != len(action.preconditions):
+                action.clear_preconditions()
+                for pre in kept:
+                    action.add_precondition(pre)
 
     def _goal_by_actions(self, condition):
         """A disjunctive goal as a fact one action per disjunct makes true, and every action that changes a fluent a

@@ -274,6 +274,13 @@ def store(planned):
     vocabulary.add((lab.ProcessingPoint, lab.placeTolerance, rdflib.Literal(5.0)))
     # And the shuttle's queue head, observed: the task, as the device shows it once the shuttle is occupied.
     state.add((rdflib.URIRef(shuttle), lab.OccupiedBy, rdflib.URIRef(TASK)))
+    # And every device ready and in Production, as each reports it (D64).
+    for env in line:
+        if any((v.get("supplementalSemanticIds") or [{}])[0].get("keys", [{}])[0].get("value") == LAB + "PackMLState"
+               for v in _knowledge_of(env)):
+            device = rdflib.URIRef(env["assetAdministrationShells"][0]["id"])
+            state.add((device, lab.PackMLState, lab.PackMLExecute))
+            state.add((device, lab.UnitMode, lab.ProductionMode))
     # And where each nest is mounted, what it is for and what it holds: asserted, the nest's Initials (D51 (2), D57).
     asserted = {LAB + name: lab[name] for name in ("MountedAt", "NestPurpose", "Material")}
     for env in line:
@@ -283,6 +290,9 @@ def store(planned):
             if meaning in asserted and initial is not None:
                 state.add((rdflib.URIRef(env["assetAdministrationShells"][0]["id"]), asserted[meaning],
                            rdflib.URIRef(initial["value"])))
+            elif meaning == LAB + "Occupancy" and initial is not None:     # a carrier's, kept by effects (D64)
+                state.add((rdflib.URIRef(env["assetAdministrationShells"][0]["id"]), lab.Occupancy,
+                           rdflib.Literal(float(initial["value"]))))
     return ds
 
 
