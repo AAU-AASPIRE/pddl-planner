@@ -192,9 +192,9 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
     steps, instances, pairs, offset = [], [], [], {}
     for k, segment in enumerate(segments):
         found, before = deorder(segment.compiled, segment.plan)
-        # An Occupying between the steps the plan ran around it (before the move in), a Releasing after the step before
-        # it (the move out): a claim made when the unit is about to come, not as soon as the order allows, and the
-        # place held until the shuttle has left it (D58: a resource held as briefly as the plan allows, in the graph too).
+        # An Occupying between the steps the plan ran around it (before the move in), a Releasing beside the move out:
+        # a claim made when the unit is about to come, not as soon as the order allows, and the place held until the
+        # unit goes (D58: a resource held as briefly as the plan allows, in the graph too).
         before = _claims(found, before)
         order = _guarded(found, before)
         base = offset[k] = len(steps)
@@ -303,7 +303,9 @@ def _claims(steps: list[Step], before: set) -> set:
     the step the plan ran after it (the move into the resource's place, or its first use), and no earlier than the step
     the plan ran before it may start (after that step's predecessors), so a claim is made while the unit's current
     operation runs and a wait for the resource overlaps that operation instead of following it; a Releasing after the
-    step before it (the move out of the resource's place)."""
+    step before it, but where that is the move out of the resource's place, as soon as that move may start (D68): the
+    next unit's claim and its way there overlap the leaving. Not earlier: until the unit has claimed where it goes next
+    it stands in the place. That no two carriers meet in it is the transport's (it lets one in once the other has left)."""
     kinds = [getattr(step.capability, "meaning", None) for step in steps]
     order = set(before)
     for i, kind in enumerate(kinds):
@@ -312,8 +314,10 @@ def _claims(steps: list[Step], before: set) -> set:
                 order.add((i, i + 1))
             if i > 0:
                 order |= {(k, i) for k, j in before if j == i - 1}
-        elif kind == RELEASING and i > 0:
-            order.add((i - 1, i))
+    order = _closed(order)
+    for i, kind in enumerate(kinds):
+        if kind == RELEASING and i > 0:
+            order |= {(k, i) for k, j in order if j == i - 1} if kinds[i - 1] == TRANSPORTING else {(i - 1, i)}
     return _closed(order)
 
 

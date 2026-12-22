@@ -90,3 +90,10 @@ def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_
     assert not reaches("Stoppering", "Occupying_CappingModule") and not reaches("Occupying_CappingModule", "Stoppering")
     assert reaches("Occupying_CappingModule", "MoveToPosition_4")
     assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")
+    # a station is released beside the move out of it, once the next one is claimed (D68), not after it
+    before = {b: {a for a, y in edges if y == b} for _, b in edges}
+    moves = {a: b for a, b in edges if a.startswith("Occupying_") and b.startswith("MoveToPosition")}
+    for station, following in (("Loading", "Filling"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
+        release, claim = f"Releasing_{station}Module", f"Occupying_{following}Module"
+        assert claim in before[release] and before[release] == before[moves[claim]]
+        assert not reaches(moves[claim], release)
