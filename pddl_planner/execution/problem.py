@@ -247,6 +247,15 @@ def _children(element: dict) -> list[dict]:
     return value if isinstance(value, list) and all(isinstance(v, dict) for v in value) else []
 
 
+def _elements(node: dict, path: tuple = ()):
+    """Every named element under ``node``, with its idShort path."""
+    for child in _children(node):
+        if child.get("idShort"):
+            at = (*path, child["idShort"])
+            yield at, child
+            yield from _elements(child, at)
+
+
 class _Compiler:
     def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC, steps=None,
                  assume: Optional[dict] = None):
@@ -603,6 +612,18 @@ class _Compiler:
                 at = TYPES[at].parent if at in TYPES else None
             if wanted & set(chain) and not {"Product"} & set(chain):
                 self._fixed(shell["id"])
+        # And each place of a kind a run-time subject stands for that no capability names a place of as its own (the line's
+        # service point): the coordinates of that kind on the line.
+        places = {s.stands_for for c in capabilities for s in c.subjects if isinstance(s, m.RuntimeSubject)
+                  and not s.stands_for.startswith(TYPE_AAS) and s.stands_for != TASK_KIND}
+        named = {k for iri in self.objects if "#" in iri for k in _supplemental(self._element(iri) or {})}
+        for env in self.envs if places - named else ():
+            if (self._shell(env).get("assetInformation") or {}).get("assetKind") == "Type":
+                continue
+            for sm in env.get("submodels", []):
+                for path, element in _elements({"value": sm.get("submodelElements") or []}):
+                    if (places - named) & set(_supplemental(element)):
+                        self._fixed(element_identity(sm["id"], path))
 
     def _unit_parameter(self, capability, subjects: dict):
         """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""
