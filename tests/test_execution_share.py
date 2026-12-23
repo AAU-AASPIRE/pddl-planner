@@ -1,0 +1,43 @@
+"""Which steps of a unit's branches are in the graph once (pddl_planner.execution.share; plan D77 (1)), on orders of their
+own: a step is a word, two steps are the same where the words are."""
+from __future__ import annotations
+
+from pddl_planner.execution import share as module
+from pddl_planner.execution.share import share
+
+FILL = ["Fill", "ToUnload", "Unload", "Release", "ToReject", "Reject", "Release"]
+FILLED = [(0, 1, "In"), (1, 2, None), (2, 3, None), (0, 4, "Out"), (4, 5, None), (5, 6, None)]
+
+
+def test_what_two_branches_end_with_is_kept_once():
+    assert share(FILL, FILLED) == {6: 3}
+
+
+def test_steps_are_shared_backwards_as_far_as_they_are_the_same():
+    """A second reason to reject, found after the fill: its Reject and its Release are the first's, its move is not."""
+    steps = [*FILL, "FromInspect", "Reject", "Release"]
+    order = [(0, 1, "In"), (1, 2, "Passed"), (2, 3, None), (0, 4, "Out"), (4, 5, None), (5, 6, None),
+             (1, 7, "Failed"), (7, 8, None), (8, 9, None)]
+    assert share(steps, order) == {6: 3, 9: 3, 8: 5}
+
+
+def test_two_that_may_both_run_are_kept_apart():
+    """Two inspections side by side, each rejecting what it fails: a vial may fail both."""
+    steps = ["Start", "InspectA", "InspectB", "Reject", "Reject"]
+    assert share(steps, [(0, 1, None), (0, 2, None), (1, 3, "Failed"), (2, 4, "Failed")]) == {}
+    assert share(["Inspect", "Reject", "Reject"], [(0, 1, "Failed"), (0, 2, "Failed")]) == {}      # on one outcome
+
+
+def test_two_followed_by_other_steps_or_on_other_outcomes_are_kept_apart():
+    assert share(["Fill", "Weigh", "Unload", "Weigh", "Reject"], [(0, 1, "In"), (1, 2, None), (0, 3, "Out"), (3, 4, None)]) == {}
+    assert share(["Fill", "Weigh", "Weigh", "Unload"], [(0, 1, "In"), (0, 2, "Out"), (1, 3, "Good"), (2, 3, "Bad")]) == {}
+
+
+def test_an_outcome_no_order_is_guarded_by_counts_as_a_run():
+    """Neither In nor Out: what is beside the guarded step still runs, so it is no branch of it."""
+    assert share(["Fill", "Release", "Release"], [(0, 1, "In")]) == {}
+
+
+def test_with_more_runs_than_are_followed_nothing_is_shared(monkeypatch):
+    monkeypatch.setattr(module, "LIMIT", 2)
+    assert share(FILL, FILLED) == {}
