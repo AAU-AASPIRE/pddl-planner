@@ -42,6 +42,7 @@ class Exported:
     findings: tuple = ()                                # the warnings of the reader and the bound checks
     steps: dict = field(default_factory=dict)           # process path -> the plan's Step
     replayed: int = 0                                   # the configurations the replay went through (D52 (4))
+    planned: dict = field(default_factory=dict)         # role -> the instance (AAS id) it was planned on: its name does not tell
 
 
 def solve_plan(compiled: Compiled, engine: str = "enhsp"):
@@ -236,10 +237,10 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
 
 
 def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Optional[tuple] = None,
-             envs: Optional[list] = None) -> Exported:
+             envs: Optional[list] = None, planned: Optional[dict] = None) -> Exported:
     """Replay the graph on the problem (``ran``: the compiled problem, the plan's steps and their action instances; D52
     (4)), write it into the Process AAS, read it back and check it with the bound capabilities. ``origin``: each process's
-    path to the one of the Process AAS it carries over (a step's), None for a new one."""
+    path to the one of the Process AAS it carries over (a step's), None for a new one; ``planned``: each role's instance."""
     from modplan.execution import check_bound, read_graph
     from modplan.execution.write import write_graph
     from .replay import replay
@@ -254,14 +255,14 @@ def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Opt
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
         raise Refused(f"the plan's graph breaks the rules of section 17: {', '.join(errors)}")
-    return Exported(graph, written, findings, leaves, replayed)
+    return Exported(graph, written, findings, leaves, replayed, planned or {})
 
 
 def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,
           instances: list) -> Exported:
     """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over."""
     from dataclasses import replace
-    graph, leaves, names = _built(steps, pairs, envs, process, compiled.product, compiled.named)
+    graph, leaves, names, planned = _built(steps, pairs, envs, process, compiled.product, compiled.named)
     processes, origin = dict(graph.processes), {path: None for path in graph.processes}
     product_steps = _product_steps(compiled, process)
     carried = set()
@@ -275,12 +276,13 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
     missing = sorted(set(product_steps) - carried)
     if missing:
         raise Refused(f"no action of the plan carries out the product's step(s) {', '.join(missing)}")
-    return _publish(replace(graph, processes=processes), leaves, process, reading, origin, (compiled, steps, instances), envs)
+    return _publish(replace(graph, processes=processes), leaves, process, reading, origin, (compiled, steps, instances), envs,
+                    planned)
 
 
 def _graph(steps: list[Step], before: set, envs: list[dict], process: dict, product: str = ""):
     """The flat graph of a deordered plan (``before``: its order), and each process's Step; nothing carried over."""
-    graph, leaves, _ = _built(steps, _pairs(steps, before), envs, process, product)
+    graph, leaves, *_ = _built(steps, _pairs(steps, before), envs, process, product)
     return graph, leaves
 
 
@@ -291,7 +293,8 @@ def _built(steps: list[Step], pairs: list, envs: list[dict], process: dict, prod
     names = _names(steps)
     roles = _Roles(envs, named)
     processes, leaves = _leaves(steps, names, envs, roles=roles, product=product)
-    return Graph(shell, submodel, STRUCTURE, processes, tuple(_edges(pairs, names)), roles=roles.all()), leaves, names
+    return Graph(shell, submodel, STRUCTURE, processes, tuple(_edges(pairs, names)), roles=roles.all()), leaves, names, {
+        name: aas for aas, name in roles.of_aas.items()}
 
 
 def _process(name: str) -> str:
