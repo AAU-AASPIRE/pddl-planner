@@ -144,7 +144,6 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
     those outcomes assumed (``compile_problem(..., assume=assume)``). The expected path first, each other outcome
     planned where it may happen (D58)."""
     from modplan.execution import model as m
-    from unified_planning.plans import ActionInstance
     from unified_planning.engines.sequential_simulator import UPSequentialSimulator
     from .problem import cheapest
 
@@ -173,8 +172,7 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
                 simulator = UPSequentialSimulator(problem)
                 state = simulator.get_initial_state()
                 for done in prefix:
-                    again = ActionInstance(problem.action(done.action.name),
-                                           [problem.object(str(p.object())) if p.is_object_exp() else p for p in done.actual_parameters])
+                    again = _again(problem, done)
                     if not simulator.is_applicable(state, again):
                         raise Refused(f"{again}: the plan before {outcome.id} does not replay where it is assumed")
                     state = simulator.apply(state, again)
@@ -187,10 +185,19 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
     return segments
 
 
+def _again(problem, instance):
+    """The action instance in another problem of the same line (one that assumes other outcomes)."""
+    from unified_planning.plans import ActionInstance
+    return ActionInstance(problem.action(instance.action.name),
+                          [problem.object(str(p.object())) if p.is_object_exp() else p for p in instance.actual_parameters])
+
+
 def export_branches(segments: list[Segment], envs: Sequence[dict], reading, process: dict) -> Exported:
     """The segments (``plan_branches``) as the Process AAS ``process``'s one graph: each deordered as ``export`` does,
-    a continuation's first steps after its guarded step, the edges guarded by the outcome it continues after. The graph
-    is replayed on the first segment's problem, which follows the assumed outcomes (the continuations are skipped)."""
+    a continuation's first steps after its guarded step, the edges guarded by the outcome it continues after. A step two
+    branches have in common is one process (``share``). The graph is replayed from the unit's start with every outcome a
+    segment continues after."""
+    from .replay import Way
     steps, instances, pairs, offset = [], [], [], {}
     for k, segment in enumerate(segments):
         found, before = deorder(segment.compiled, segment.plan)
@@ -201,11 +208,13 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
         order = _guarded(found, before)
         base = offset[k] = len(steps)
         steps += found
-        instances += list(segment.plan.actions)
+        instances += [[Way(segment.compiled, a)] for a in segment.plan.actions]
         pairs += [(base + i, base + j, g) for i, j, g in _pairs(found, order)]
         if segment.parent is not None:
             first = [i for i in range(len(found)) if not any((h, i) in order for h in range(len(found)))]
-            pairs += [(offset[segment.parent] + segment.guard, base + i, segment.outcome.meaning) for i in first]
+            guarded = offset[segment.parent] + segment.guard
+            pairs += [(guarded, base + i, segment.outcome.meaning) for i in first]
+            instances[guarded].append(Way(segment.compiled, _again(segment.compiled.problem, instances[guarded][0].instance)))
     pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
     return _flat(segments[0].compiled, steps, pairs, list(envs), process, reading, instances)
 
@@ -261,8 +270,20 @@ def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Opt
 
 def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,
           instances: list) -> Exported:
-    """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over."""
+    """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over; a step two
+    branches have in common once (``share``), joined on Any."""
     from dataclasses import replace
+    from modplan.execution.graph import ANY
+    from .share import share
+    instead = share([(s.capability, s.bound, s.within, compiled.actions[s.action].step) for s in steps], pairs)
+    if instead:
+        for b, a in instead.items():
+            instances[a] = [*instances[a], *instances[b]]
+        kept = {i: k for k, i in enumerate(i for i in range(len(steps)) if i not in instead)}
+        steps, instances = [steps[i] for i in kept], [instances[i] for i in kept]
+        pairs = sorted({(kept[instead.get(i, i)], kept[instead.get(j, j)], g) for i, j, g in pairs},
+                       key=lambda p: (p[0], p[1], p[2] or ""))
+    joined = {kept[a] for a in instead.values()} if instead else set()
     graph, leaves, names, planned = _built(steps, pairs, envs, process, compiled.product, compiled.named)
     processes, origin = dict(graph.processes), {path: None for path in graph.processes}
     product_steps = _product_steps(compiled, process)
@@ -274,6 +295,8 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
             processes[path] = replace(processes[path], refines=product_steps[served].refines)
             origin[path] = product_steps[served].path
             carried.add(served)
+        if i in joined:
+            processes[_process(name)] = replace(processes[_process(name)], join=ANY)
     missing = sorted(set(product_steps) - carried)
     if missing:
         raise Refused(f"no action of the plan carries out the product's step(s) {', '.join(missing)}")
@@ -309,7 +332,9 @@ def _claims(steps: list[Step], before: set) -> set:
     operation runs and a wait for the resource overlaps that operation instead of following it; a Releasing after the
     step before it, but where that is the move out of the resource's place, as soon as that move may start (D68): the
     next unit's claim and its way there overlap the leaving. Not earlier: until the unit has claimed where it goes next
-    it stands in the place. That no two carriers meet in it is the transport's (it lets one in once the other has left)."""
+    it stands in the place. That no two carriers meet in it is the transport's (it lets one in once the other has left).
+    Several released one after the other each follow the step before them all: the plan's order among them is chance (23
+    Dec), and it would keep apart what two branches end with (``share``)."""
     kinds = [getattr(step.capability, "meaning", None) for step in steps]
     order = set(before)
     for i, kind in enumerate(kinds):
@@ -320,8 +345,9 @@ def _claims(steps: list[Step], before: set) -> set:
                 order |= {(k, i) for k, j in before if j == i - 1}
     order = _closed(order)
     for i, kind in enumerate(kinds):
-        if kind == RELEASING and i > 0:
-            order |= {(k, i) for k, j in order if j == i - 1} if kinds[i - 1] == TRANSPORTING else {(i - 1, i)}
+        last = next((k for k in range(i - 1, -1, -1) if kinds[k] != RELEASING), None)
+        if kind == RELEASING and last is not None:
+            order |= {(k, i) for k, j in order if j == last} if kinds[last] == TRANSPORTING else {(last, i)}
     return _closed(order)
 
 

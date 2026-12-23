@@ -61,7 +61,29 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
     assert {o for _, o in after} == {"InTolerance", "OutOfTolerance"}
     rejecting = {p for p, o in after if o == "OutOfTolerance"}
     assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
-    assert sum(p.rsplit("/", 1)[-1].startswith("Rejecting") for p in result.graph.processes) == 2   # each rejects the unit
+
+
+def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
+    """D77 (1): a fill out of tolerance and a failed inspection reject the unit by one Rejecting, with one move to it, and
+    whichever way the unit left the line its station and its shuttle are released once. Joined on Any: one way is taken."""
+    from collections import Counter
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    assert result.findings == () and result.replayed > 0                # every outcome replayed to the goal
+    name = lambda path: path.rsplit("/", 1)[-1]                          # noqa: E731
+    into: dict[str, set] = {}
+    for e in result.graph.edges:
+        into.setdefault(name(e.second), set()).add(name(e.first))
+    held = Counter(name(p).split("_")[0] for p in result.graph.processes)
+    assert held["Rejecting"] == held["Unloading"] == 1
+    for released in ("Releasing_UnloadingModule", "Releasing_PlanarShuttle1"):
+        assert into[released] == {"Unloading", "Rejecting"} and f"{released}_2" not in into
+    joined = {name(p) for p, process in result.graph.processes.items() if process.join is not None}
+    assert joined == {"Rejecting", "Releasing_UnloadingModule", "Releasing_PlanarShuttle1",
+                      *(n for n in into["Rejecting"] if n.startswith("MoveToPosition"))}
+    assert {p.join for p in result.graph.processes.values()} == {None, "Any"}
+    assert set(result.steps) == set(result.graph.processes)
 
 
 def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):

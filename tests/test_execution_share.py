@@ -2,6 +2,8 @@
 own: a step is a word, two steps are the same where the words are."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from pddl_planner.execution import share as module
 from pddl_planner.execution.share import share
 
@@ -36,6 +38,16 @@ def test_two_followed_by_other_steps_or_on_other_outcomes_are_kept_apart():
 def test_an_outcome_no_order_is_guarded_by_counts_as_a_run():
     """Neither In nor Out: what is beside the guarded step still runs, so it is no branch of it."""
     assert share(["Fill", "Release", "Release"], [(0, 1, "In")]) == {}
+
+
+def test_releases_in_a_row_follow_the_step_before_them_whatever_order_the_plan_ran_them_in():
+    """Else a branch that released the station first and one that released the shuttle first would share neither."""
+    from pddl_planner.execution.export import RELEASING, TRANSPORTING, _claims
+    def ordered(*meanings):
+        return _claims([SimpleNamespace(capability=SimpleNamespace(meaning=m)) for m in meanings], set())
+    assert ordered("Unloading", RELEASING, RELEASING) == {(0, 1), (0, 2)}
+    assert ordered("Filling", "Claim", TRANSPORTING, RELEASING, RELEASING) == set()     # as soon as the move may start (D68)
+    assert ordered(RELEASING, RELEASING) == set()
 
 
 def test_with_more_runs_than_are_followed_nothing_is_shared(monkeypatch):
