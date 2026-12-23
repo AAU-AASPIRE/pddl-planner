@@ -5,7 +5,7 @@ pipeline (step0 to step7), which still plans the AP2030 model.
   Unified Planning problem (each step done once per unit, after the steps before it);
 - ``export``: the plan as the Process AAS's process graph (D41), occupying and releasing as leaves;
 - ``skill``: a capability's ``Skill`` node of the behaviour tree, as bt-controller runs it, with what the planner resolves of
-  its Call (``modplan.execution.resolve``) as its ``parameters``.
+  its SkillInvocation (``modplan.execution.resolve``) as its ``parameters``.
 
 The AASs are read by aaspire-tools' shared reader (``modplan.execution``, D24).
 """

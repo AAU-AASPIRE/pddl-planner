@@ -1,6 +1,6 @@
 """A capability's ``Skill`` node of the behaviour tree, as bt-controller runs it (its docs/ARCHITECTURE.md, "Nodes"): the
-capability by its ModelReference, its subjects in the order of its Subjects, the hash of the Call the planner checked, and
-the inputs the plan gives (D40, 4.13 step 4c): what the planner resolved of the Call and the tree cannot evaluate (Filling's
+capability by its ModelReference, its subjects in the order of its SubjectSet, the hash of the SkillInvocation the planner checked, and
+the inputs the plan gives (D40, 4.13 step 4c): what the planner resolved of the SkillInvocation and the tree cannot evaluate (Filling's
 InsertPosition, the axis's origin less the mount of the shuttle holding the unit, less the unit's rim, plus the station's
 insert depth), sent in place of their operands.
 
@@ -40,7 +40,7 @@ def _element(env: dict, path: str) -> dict:
 
 
 def call_hash(call: dict) -> str:
-    """The SHA-256 of the Call element's JSON as bt-controller computes it (nlohmann's dump: keys sorted, compact, UTF-8)."""
+    """The SHA-256 of the SkillInvocation element's JSON as bt-controller computes it (nlohmann's dump: keys sorted, compact, UTF-8)."""
     text = json.dumps(call, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -59,7 +59,7 @@ def subject(*, id: Optional[str] = None, key: Optional[str] = None, value=None, 
 
 
 def parameters(capability, envs: Sequence[dict], bound: Mapping[int, str]) -> dict[str, float]:
-    """What the planner resolves of the capability's Call for this action (``modplan.execution.resolve.planned``): ``bound``, the
+    """What the planner resolves of the capability's SkillInvocation for this action (``modplan.execution.resolve.planned``): ``bound``, the
     index of each subject the action binds -> the id of its AAS (the shuttle holding the unit)."""
     from modplan.execution import planned
     return planned(capability, list(envs), dict(bound))
@@ -67,9 +67,9 @@ def parameters(capability, envs: Sequence[dict], bound: Mapping[int, str]) -> di
 
 def skill(env: dict, path: str, subjects: Sequence[dict], resolved: Optional[Mapping[str, float]] = None,
           outcome: str = "{outcome}", error: str = "{error}", name: Optional[str] = None) -> ET.Element:
-    """The ``Skill`` node of the capability at ``path`` of the AAS ``env``: ``subjects`` in the order of its Subjects
+    """The ``Skill`` node of the capability at ``path`` of the AAS ``env``: ``subjects`` in the order of its SubjectSet
     (``subject``), ``resolved`` the inputs the plan gives (``parameters``), none if the tree evaluates every input itself."""
-    call = _element(env, f"{path}/CapabilityRelations/Call")
+    call = _element(env, f"{path}/CapabilityRelations/SkillInvocation")
     attrib = {"capability": json.dumps(capability_reference(env, path), separators=(",", ":")),
               "subjects": json.dumps(list(subjects), separators=(",", ":")),
               "call": call_hash(call), "outcome": outcome, "error": error}

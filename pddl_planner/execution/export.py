@@ -491,7 +491,7 @@ def _subjects(step: Step, envs: list[dict], roles: "_Roles") -> tuple:
 
 
 def _inputs(step: Step, envs: list[dict], product: str = "") -> tuple:
-    """The inputs the planner resolved of the step's Call (D40), each with a reference to the Operation's variable; the unit
+    """The inputs the planner resolved of the step's SkillInvocation (D40), each with a reference to the Operation's variable; the unit
     read as its product (``product``, its AAS's id) states it (a constant of the product, as the vial's rim)."""
     from modplan.execution.graph import Input
     resolved = parameters(step.capability, envs, {i: product if v == UNIT_KEY else v for i, v in step.bound.items()

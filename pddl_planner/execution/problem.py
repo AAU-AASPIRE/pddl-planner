@@ -737,7 +737,7 @@ class _Compiler:
                 set_(fluent(obj), bool(value) if kind == "boolean" else float(value))
         unit = {p: v for (s, p), v in values.items() if s == UNIT_KEY and p in self.fluents}
         for prop, k in self.knowledge.items():          # and what it has from the start that no action plans on: a
-            if k.subject is None and k.initial is not None:   # Call reads it from the store (the vial's RimHeight)
+            if k.subject is None and k.initial is not None:   # SkillInvocation reads it from the store (the vial's RimHeight)
                 unit.setdefault(prop, k.initial.value)
         return unit
 

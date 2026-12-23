@@ -130,11 +130,11 @@ def test_edges_are_named_apart_from_each_other():
 
 
 def test_a_resolved_input_that_names_no_input_is_refused(monkeypatch):
-    from modplan.execution.model import Call, CallInput, Literal
+    from modplan.execution.model import SkillInvocation, CallInput, Literal
     from pddl_planner.execution import export as ex
     from pddl_planner.execution.problem import Refused
     (step,) = _steps("Filling")
-    capability = step.capability.__class__(**{**step.capability.__dict__, "call": Call((CallInput("Volume", None, Literal("number", 1.0)),))})
+    capability = step.capability.__class__(**{**step.capability.__dict__, "call": SkillInvocation((CallInput("Volume", None, Literal("number", 1.0)),))})
     step = step.__class__(step.action, capability, step.bound, None)
     monkeypatch.setattr(ex, "parameters", lambda *a: {"Volume": 1.0})
     monkeypatch.setattr(ex, "_env", lambda envs, aas: {"submodels": []})
