@@ -65,6 +65,29 @@ def test_what_it_relaxed_is_reported(slice_):
     assert next(l for l in filling if l.construct == "oneOf").path.endswith("#OutOfTolerance")
 
 
+def test_a_plan_assumes_the_outcome_the_capability_says_is_the_expected_one(slice_):
+    """The expected Outcome (D77 (3)) is assumed, whatever the product's goal makes of it; where none is said, the first
+    that leaves no value the goal rejects."""
+    from dataclasses import replace
+    from modplan.execution.model import OneOf
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    reading, line, product, shuttle, *_, batch = slice_
+
+    def assumed(expected):
+        def said(term):
+            return replace(term, outcomes=tuple(replace(o, expected=o.id == expected) for o in term.outcomes)) \
+                if isinstance(term, OneOf) else term
+        changed = replace(reading, capabilities=tuple(replace(c, end=tuple(map(said, c.end))) for c in reading.capabilities))
+        losses = compile_problem(changed, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch).losses
+        left_out = {l.path.rsplit("#")[-1] for l in losses if l.construct == "oneOf" and "/Filling" in l.path}
+        return {"InTolerance", "OutOfTolerance"} - left_out
+
+    assert next(t for c in reading.capabilities if c.path.endswith("/OfferedCapabilities/Filling")
+                for t in c.end if isinstance(t, OneOf)).expected.id == "InTolerance"
+    assert assumed("InTolerance") == assumed(None) == {"InTolerance"}
+    assert assumed("OutOfTolerance") == {"OutOfTolerance"}
+
+
 def test_no_plan_when_no_shuttle_holds_the_unit(slice_):
     from pddl_planner.execution.problem import compile_problem, solve
     reading, line, product, *_, batch = slice_

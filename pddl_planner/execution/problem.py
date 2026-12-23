@@ -13,8 +13,8 @@ The formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capabili
 - **Actions.** One per capability a line plans with: offered and module-control capabilities and transport. Its
   run-time subjects are its parameters; fixed subjects and the product's requirements are constants.
 - **Relaxed and monitored** (never dropped): invariants become preconditions, durations and During effects go, a
-  `OneOf` is determinised to its nominal outcome (the first that leaves no value the product's goal rejects, or the one `assume` names:
-  all-outcome determinisation, replanned on the outcome that occurred, D58), a value only the call gives (an output, a
+  `OneOf` is determinised to its nominal outcome (the one the capability says is the expected one, D77 (3), or the one
+  `assume` names: all-outcome determinisation, replanned on the outcome that occurred, D58), a value only the call gives (an output, a
   `measured` effect) is not planned with. Each is a `Loss` the tree covers at run time.
 
     compiled = compile_problem(reading, envs, product)
@@ -583,11 +583,14 @@ class _Compiler:
                                 step.node if step else None, step.requirement.path if step else None)
 
     def _nominal(self, one_of):
-        """The outcome a sequential plan assumes: the first (the outcomes are in idShort order) that leaves no value the
-        product's goal rejects (D49 (4): a Failed inspection is not planned for, though it sorts first)."""
+        """The outcome a sequential plan assumes: the one the capability says is the expected one (its ExpectedOutcome, D77
+        (3)). Where it says none, the first (the outcomes are in idShort order) that leaves no value the product's goal
+        rejects (D49 (4): a Failed inspection is not planned for, though it sorts first)."""
         from modplan.execution import model as m
         if one_of.path in self.assume:
             return next(o for o in one_of.outcomes if o.id == self.assume[one_of.path])
+        if one_of.expected is not None:
+            return one_of.expected
         rejected = {(t.property, t.operand.value) for t in self._rejected}
         return next((o for o in one_of.outcomes if not any(
             isinstance(e, m.Effect) and e.op == "assign" and isinstance(e.operand, m.Literal)
