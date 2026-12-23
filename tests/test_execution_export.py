@@ -86,10 +86,22 @@ def test_the_process_aas_holds_the_graph_and_reads_back_the_same(exported):
     assert again.findings == ()
     assert again.graph.to_canonical() == result.graph.to_canonical()
     process = by_id_short(line, "Vial2mLFillingSlice")
-    old = next(s for s in process["submodels"] if s["idShort"] == "ProcessStructure")
-    new = next(s for s in result.environment["submodels"] if s["idShort"] == "ProcessStructure")
+    old = next(s for s in process["submodels"] if s["idShort"] == "ProcessStructures")
+    new = next(s for s in result.environment["submodels"] if s["idShort"] == "ProcessStructures")
     assert new["id"] == old["id"] and new["semanticId"] == old["semanticId"]      # the submodel kept, its body new
-    assert {e["idShort"] for e in new["submodelElements"]} == {"Roles", "Processes", "Precedes"}
+    (main,) = new["submodelElements"]
+    assert main["idShort"] == "Main" and {e["idShort"] for e in main["value"]} == {"Roles", "Processes", "Precedes"}
+
+
+def test_a_process_aas_of_the_form_before_is_refused():
+    from pddl_planner.execution.export import _product_steps
+    from pddl_planner.execution.problem import Refused
+    old = {"assetAdministrationShells": [{"id": "urn:process", "idShort": "P"}], "submodels": [
+        {"id": "urn:process/submodels/ProcessStructure", "idShort": "ProcessStructure", "modelType": "Submodel",
+         "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference",
+             "value": "https://smartproductionlab.aau.dk/ProcessStructure/2/0/Submodel"}]}, "submodelElements": []}]}
+    with pytest.raises(Refused, match="older form"):
+        _product_steps(None, old)
 
 
 # ── The graph's shape on plans of its own ────────────────────────────────────

@@ -32,7 +32,8 @@ from .problem import TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
 from .skill import parameters
 
 OCCUPYING, RELEASING, TRANSPORTING = f"{LAB}Occupying", f"{LAB}Releasing", f"{LAB}Transporting"     # named after their resource too: one per resource
-STRUCTURE = "ProcessStructure"
+STRUCTURES = "ProcessStructures"                       # the Process AAS's submodel of graphs (D77)
+STRUCTURE = f"{STRUCTURES}/Main"                       # the one the planner writes: the paths in it start with this
 
 
 @dataclass
@@ -250,7 +251,7 @@ def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Opt
         by_step = {id(step): a for step, a in zip(steps, instances)}
         replayed = replay(compiled, graph, {path: by_step[id(step)] for path, step in leaves.items()})
     written = write_graph(graph, process, origin)
-    again = next(g for g in read_graph(written).graphs if g.submodel == graph.submodel)
+    again = next(g for g in read_graph(written).graphs if (g.submodel, g.name) == (graph.submodel, graph.name))
     findings = tuple(sorted({*again.findings, *check_bound(graph, reading, envs)}, key=lambda f: (f.path, f.code)))
     errors = [f"{f.code} {f.path}" for f in findings if f.severity == "error"]
     if errors:
@@ -358,8 +359,8 @@ def _pairs(steps: list[Step], before: set) -> list[tuple]:
 
 def _structure(process: dict) -> tuple[str, str]:
     shell = process["assetAdministrationShells"][0]
-    existing = next((s for s in process.get("submodels", []) if s.get("idShort") == STRUCTURE), None)
-    return shell["id"], existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURE}"
+    existing = next((s for s in process.get("submodels", []) if s.get("idShort") == STRUCTURES), None)
+    return shell["id"], existing["id"] if existing else f"{shell['id']}/submodels/{STRUCTURES}"
 
 
 def _names(steps: list[Step], reserved: frozenset = frozenset(), only=None) -> dict[int, str]:
@@ -461,7 +462,10 @@ def _product_steps(compiled: Compiled, process: dict) -> dict:
     is named after a step some action carries out (else none: the Process AAS is not the product's); name -> Process."""
     from modplan.execution import read_graph
     _, submodel = _structure(process)
-    graph = next((g for g in read_graph(process).graphs if g.submodel == submodel), None)
+    read = read_graph(process)
+    if any(f.code == "graph.version" for f in read.findings):
+        raise Refused("the Process AAS holds a graph of an older form: plan it anew from the product")
+    graph = next((g for g in read.graphs if (g.submodel, g.name) == (submodel, STRUCTURE)), None)
     if graph is None:
         return {}
     served = {info.step for info in compiled.actions.values() if info.step is not None}
