@@ -39,13 +39,16 @@ def test_the_cheapest_problem_costs_each_action_its_nominal_duration(slice_probl
     assert compiled.problem.quality_metrics == []                       # the compiled problem is left as it was
 
 
-def test_a_release_follows_the_last_use_and_an_occupying_precedes_the_first(slice_problem):
+def test_a_station_is_occupied_right_before_the_move_in_and_released_right_after_the_move_out(slice_problem):
+    """Since 18 Dec: no two shuttles head for one point, so a station is held until the unit has left its place."""
     from pddl_planner.execution.export import held_briefly, solve_plan
     from pddl_planner.execution.problem import cheapest
     compiled = slice_problem[0]({})
     names = [a.action.name for a in held_briefly(compiled, solve_plan(cheapest(compiled), "enhsp-opt")).actions]
-    assert names.index("FillingModule_Releasing") == names.index(next(n for n in names if n.startswith("FillingModule_Filling"))) + 1
-    assert names.index("FillingModule_Occupying") + 1 == names.index(next(n for n in names if n.startswith("FillingModule_Filling")))
+    filling = names.index("FillingModule_Filling")
+    moves = [i for i, name in enumerate(names) if name == "PlanarShuttle1_MoveToPosition"]
+    assert names.index("FillingModule_Occupying") + 1 == max(i for i in moves if i < filling)
+    assert names.index("FillingModule_Releasing") - 1 == min(i for i in moves if i > filling)
 
 
 def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_edges(slice_problem):
