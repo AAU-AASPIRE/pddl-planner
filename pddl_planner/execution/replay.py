@@ -1,7 +1,8 @@
 """The exported graph replayed on the planning problem it came from (plan D52 (4)): nothing is published that this refuses.
 
 From the unit's initial state, the graph (flat, D54) runs as section 17.2 has it: a process is ready when every edge into
-it is decided; it runs if one of them is true (or it has none), else it is skipped; an edge is true when its first
+it is decided; it runs if one of them is true (or it has none), or, where its Join is All, if every one is (modplan's
+``Process.runs``, the one place that says it), else it is skipped; an edge is true when its first
 process succeeded and its guard holds (an Outcome guard: first ended with that outcome). Every process runs its action
 instance atomically, in **every order** the graph leaves open (an action determinised on a OneOf's outcome ends with the
 one it was determinised to). The replay refuses a process whose precondition does not hold when it may run, a unit
@@ -60,13 +61,13 @@ def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
     changed = True
     while changed:
         changed = False
-        for path in graph.processes:
+        for path, process in graph.processes.items():
             if path in status:
                 continue
             edges = into.get(path, [])
             if any(status.get(e.first) not in ("done", "skipped") for e in edges):
                 continue
-            status[path] = "ready" if not edges or any(_true(e, status, ended) for e in edges) else "skipped"
+            status[path] = "ready" if process.runs([_true(e, status, ended) for e in edges]) else "skipped"
             changed = True
     return status, ended
 
