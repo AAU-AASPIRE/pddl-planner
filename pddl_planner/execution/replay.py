@@ -4,8 +4,10 @@ From the unit's initial state, the graph (flat, D54) runs as section 17.2 has it
 it is decided; it runs if one of them is true (or it has none), or, where its Join is All, if every one is (modplan's
 ``Process.runs``, the one place that says it), else it is skipped; an edge is true when its first
 process succeeded and its guard holds (an Outcome guard: first ended with that outcome). Every process runs its action
-instance atomically, in **every order** the graph leaves open (an action determinised on a OneOf's outcome ends with the
-one it was determinised to). The replay refuses a process whose precondition does not hold when it may run, a unit
+instance atomically, in **every order** the graph leaves open. An action determinised on a OneOf's outcome ends with the
+one it was determinised to; a step a continuation was planned after (D58) ends with **every outcome** that was planned on
+from, each run followed to the goal (D77 (2)). Not followed: an outcome no plan continues after (the goal held already, or it
+lies beyond the depth planned to). The replay refuses a process whose precondition does not hold when it may run, a unit
 stuck with processes waiting, and a graph that ends without the goal. Processes overlapping in time are taken one after the other: what the graph runs in parallel must not interfere
 in either order, which every order checks.
 
@@ -14,21 +16,40 @@ The problem is replayed with unified planning's sequential simulator. Not yet: c
 
 from __future__ import annotations
 
-from typing import Optional
+from dataclasses import dataclass
 
 from .problem import Compiled, Refused
 
 LIMIT = 200_000                                         # configurations: the orders of a unit's graph, not of a batch
 
 
+@dataclass(frozen=True, eq=False)
+class Way:
+    """A way a process may run: an action instance of the problem of ``compiled``, ending with the outcome that problem
+    assumes. A process has one per outcome it is followed with, and more where branches share it: each branch's."""
+    compiled: Compiled
+    instance: object
+
+    @property
+    def outcome(self):
+        """The meaning of the outcome it ends with; None where its capability has none."""
+        return getattr(self.compiled.actions[self.instance.action.name].outcome, "meaning", None)
+
+
 def replay(compiled: Compiled, graph, instances: dict) -> int:
-    """Replay ``graph`` (modplan's Graph) whose processes run ``instances`` (process path -> the plan's ActionInstance) on
-    ``compiled.problem``; the configurations it went through. Refused where the graph does not reach the goal."""
+    """Replay ``graph`` (modplan's Graph) whose processes run ``instances`` (process path -> the plan's ActionInstance, or
+    its Ways) from the initial state of ``compiled.problem``; the configurations it went through. Refused where the graph
+    does not reach the goal."""
     for edge in graph.edges:
         if edge.condition is not None:
             raise Refused(f"{edge.path}: condition guards are not yet replayed")
-    world = _Simulated(compiled)
-    assumed = {path: getattr(compiled.actions[a.action.name].outcome, "meaning", None) for path, a in instances.items()}
+    world, worlds = _Simulated(compiled), {}
+    ways: dict[str, dict] = {}                          # process -> outcome -> its ways to end with it
+    for path, given in instances.items():
+        for way in given if isinstance(given, (list, tuple)) else (Way(compiled, given),):
+            if id(way.compiled) not in worlds:
+                worlds[id(way.compiled)] = world if way.compiled is compiled else _Simulated(way.compiled)
+            ways.setdefault(path, {}).setdefault(way.outcome, []).append(way)
     into: dict[str, list] = {}
     for edge in graph.edges:
         into.setdefault(edge.second, []).append(edge)
@@ -50,9 +71,15 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
         if not ready:
             raise Refused(f"the graph is stuck with processes waiting after {_run(ended)}")
         for path in ready:
-            for _, after in world.apply(instances[path], state, path):
-                stack.append((after, tuple({**status, path: "done"}.items()),
-                              tuple({**ended, path: assumed[path]}.items())))
+            for outcome, possible in ways[path].items():
+                reached = [after for way in possible
+                           if (after := worlds[id(way.compiled)].apply(way.instance, state)) is not None]
+                if not reached:
+                    raise Refused(f"{path}: {possible[0].instance} does not apply where the graph may run it,"
+                                  f" after {_run(ended)}")
+                for after in reached:
+                    stack.append((after, tuple({**status, path: "done"}.items()),
+                                  tuple({**ended, path: outcome}.items())))
     return len(seen)
 
 
@@ -97,13 +124,12 @@ class _Simulated:
     def key(self, state):
         return tuple(state.get_value(f) for f in self.fluents)
 
-    def apply(self, instance, state, path: str) -> list:
-        if not self.simulator.is_applicable(state, instance):
-            raise Refused(f"{path}: {instance} does not apply where the graph may run it")
-        return [(None, self.simulator.apply(state, instance))]
+    def apply(self, instance, state):
+        """The state after ``instance``; None where it does not apply."""
+        return self.simulator.apply(state, instance)
 
     def goal(self, state) -> bool:
         return self.simulator.is_goal(state)
 
 
-__all__ = ["LIMIT", "replay"]
+__all__ = ["LIMIT", "Way", "replay"]

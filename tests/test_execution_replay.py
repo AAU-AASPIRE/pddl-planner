@@ -1,5 +1,6 @@
-"""The replay's rule for when a process runs (pddl_planner.execution.replay; the execution model's section 17.2 (3)), on a
-problem of its own: a unit inspected twice, side by side, then unloaded. No planner is run, so no java is needed."""
+"""The replay's rule for when a process runs (pddl_planner.execution.replay; the execution model's section 17.2 (3)) and
+the outcomes it follows (plan D77 (2)), on problems of its own: a unit inspected twice, side by side, then unloaded; one
+filled, then unloaded or rejected. No planner is run, so no java is needed."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -46,3 +47,58 @@ def test_all_skips_a_process_with_a_false_edge_and_the_graph_is_refused():
     from pddl_planner.execution.problem import Refused
     with pytest.raises(Refused, match="without the goal"):
         _replayed("All", "Passed", "Failed")
+
+
+def _filled(edges, reject=("Reject",), reject_needs="out") -> int:
+    """The replay of a fill followed with both its outcomes, in the two problems a plan and its continuation have. The
+    process Reject runs one of the actions ``reject``; Release needs the unit taken off, by Unload or Reject."""
+    from modplan.execution.graph import Edge, Graph, Process
+    from pddl_planner.execution.replay import Way, replay
+    from unified_planning.shortcuts import BoolType, Fluent, InstantaneousAction, Problem
+    fluents = {n: Fluent(n, BoolType()) for n in ("in", "out", "off", "free", "never")}
+
+    def compiled(outcome):
+        problem = Problem(f"filled_{outcome}")
+        for fluent in fluents.values():
+            problem.add_fluent(fluent, default_initial_value=False)
+        for name, needs, makes in (("Fill", None, outcome), ("Unload", "in", "off"), ("Reject", reject_needs, "off"),
+                                   ("Reject_other", "never", "off"), ("Release", "off", "free")):
+            action = InstantaneousAction(name)
+            if needs:
+                action.add_precondition(fluents[needs])
+            action.add_effect(fluents[makes], True)
+            problem.add_action(action)
+        problem.add_goal(fluents["free"])
+        return SimpleNamespace(problem=problem, actions={a.name: SimpleNamespace(
+            outcome=SimpleNamespace(meaning=LAB + outcome) if a.name == "Fill" else None) for a in problem.actions})
+
+    good, bad = compiled("in"), compiled("out")
+    ways = {n: [Way(good, good.problem.action(n)())] for n in ("Unload", "Release")}
+    ways["Fill"] = [Way(c, c.problem.action("Fill")()) for c in (good, bad)]
+    ways["Reject"] = [Way(bad, bad.problem.action(n)()) for n in reject]
+    graph = Graph("urn:test", "urn:test:graph", "Test", {n: Process(n) for n in ways},
+                  tuple(Edge(f"{a}_{b}", a, b, outcome and LAB + outcome) for a, b, outcome in edges))
+    return replay(good, graph, ways)
+
+
+SHARED = [("Fill", "Unload", "in"), ("Fill", "Reject", "out"), ("Unload", "Release", None), ("Reject", "Release", None)]
+
+
+def test_a_step_two_branches_share_is_replayed_after_either():
+    assert _filled(SHARED) == 7                         # the start, and three steps after each of the two outcomes
+
+
+def test_a_branch_that_does_not_reach_the_goal_is_refused_though_no_plan_assumed_it():
+    from pddl_planner.execution.problem import Refused
+    with pytest.raises(Refused, match="without the goal"):
+        _filled([e for e in SHARED if e != ("Reject", "Release", None)])
+    with pytest.raises(Refused, match="Reject.*does not apply"):
+        _filled(SHARED, reject_needs="in")
+
+
+def test_a_shared_step_runs_in_the_way_that_applies_and_is_refused_where_none_does():
+    """The planner has an action per way a condition may hold; the process runs the capability, whichever holds."""
+    from pddl_planner.execution.problem import Refused
+    assert _filled(SHARED, reject=("Reject_other", "Reject")) == 7
+    with pytest.raises(Refused, match="Reject.*does not apply"):
+        _filled(SHARED, reject=("Reject_other",))
