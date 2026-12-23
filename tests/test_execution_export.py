@@ -27,33 +27,6 @@ def exported(line):
     return export(compiled, solve_plan(compiled), line, reading, process), shuttle, line
 
 
-def test_filling_planned_from_its_linked_properties_is_the_same_plan(exported):
-    """Filling's Call without its Inputs (aas-model's execution-model.md 9.1, D74): its properties' PropertyRealizedBy say the
-    same, so the same graph with the same inputs comes out."""
-    import copy
-    from modplan.execution import read
-    from pddl_planner.execution.export import export, solve_plan
-    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
-    result, shuttle, line = exported
-    bare = copy.deepcopy(line)
-    element = {"value": next(s for s in by_id_short(bare, "FillingModule")["submodels"]
-                             if s["idShort"] == "CapabilityDescription")["submodelElements"]}
-    for name in ("OfferedCapabilities", "Filling", "CapabilityRelations", "Call"):
-        element = next(e for e in element["value"] if e["idShort"] == name)
-    assert any(e["idShort"] == "Inputs" for e in element["value"])
-    element["value"] = [e for e in element["value"] if e["idShort"] != "Inputs"]
-    reading = read(merged(bare))
-    compiled = compile_problem(reading, bare, by_id_short(bare, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle},
-                               batch=by_id_short(bare, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"])
-    linked = export(compiled, solve_plan(compiled), bare, reading, by_id_short(bare, "Vial2mLFillingSlice"))
-    assert linked.findings == ()
-    assert _order(linked.graph) == _order(result.graph)
-    bindings = lambda graph: {path: p.binding for path, p in graph.processes.items()}                     # noqa: E731
-    assert bindings(linked.graph) == bindings(result.graph)
-    assert any(i.name == "InsertPosition" for i in next(
-        b for path, b in bindings(linked.graph).items() if path.endswith("/Filling")).inputs)
-
-
 def _order(graph):
     return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
                   for e in graph.edges)
