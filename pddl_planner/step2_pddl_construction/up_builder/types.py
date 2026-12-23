@@ -150,7 +150,7 @@ def infer_type_parent_map(
         child_t = canonical_type_name(child)
         parent_t = canonical_type_name(parent)
 
-        # Product/resource AAS shell types (e.g. MIM8AAS, planarTableShuttle1AAS)
+        # Product/resource AAS shell types (e.g. MIM8AAS, PlanarShuttle1)
         # should not become parents of generic semantic classes from predicates.
         if child_t in {"Product", "Resource", "Transport", "LocationParameter"} and parent_t.endswith("AAS"):
             return
@@ -230,10 +230,10 @@ def infer_type_parent_map(
         walk_term(term, None, "constraint")
 
     # Source-provenance inference: when a resource AAS declares both an object
-    # (typed by its AAS id, e.g. "planarTableShuttle1AAS") and actions whose
+    # (typed by its AAS id, e.g. "PlanarShuttle1") and actions whose
     # first parameter uses a semantic role type (e.g. "Transport"), infer that
     # the AAS-specific object type IS-A the semantic role type.  This connects
-    # e.g. planarTableShuttle1AAS → Transport in the type hierarchy.
+    # e.g. PlanarShuttle1 → Transport in the type hierarchy.
     source_obj_types: Dict[str, set] = {}
     for obj in merged.get("objects", []):
         src = canonical_type_name(obj.get("source_aas_name") or "")

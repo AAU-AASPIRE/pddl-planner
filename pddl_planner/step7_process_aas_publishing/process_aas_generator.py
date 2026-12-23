@@ -268,7 +268,7 @@ class ProcessAASGenerator:
     ) -> Dict[str, Any]:
         """Generate required capabilities grouped by capability type.
         
-        Capabilities are grouped by their semantic type (e.g., Loading, Dispensing, MoveToPosition).
+        Capabilities are grouped by their semantic type (e.g., Loading, Filling, MoveToPosition).
         Each capability type contains:
         - semantic_id: The capability type's semantic ID
         - description: What this capability does in the process
@@ -314,7 +314,7 @@ class ProcessAASGenerator:
                 'semantic_id': 'http://www.w3id.org/aau-ra/cssx#MotionSystemCapability',
                 'description': 'Planar motion system for shuttle coordination',
                 'resources': {
-                    'planarTableAAS': planar_table_id
+                    'PlanarTable': planar_table_id
                 }
             }
         

@@ -1,0 +1,124 @@
+"""The cheapest plan with its continuations (D58; pddl_planner.execution.export ``plan_branches``, ``export_branches``,
+``held_briefly``; problem ``cheapest``): the line's unit planned sequentially at the least nominal duration, its holds
+made as brief as the plan allows, and the outcome the plan did not assume (a fill out of tolerance) planned on to the
+unit's rejection, the two joined in one graph whose edges the outcomes guard."""
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from conftest import by_id_short, merged
+
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
+
+
+@pytest.fixture(scope="module")
+def slice_problem(whole_line):
+    from modplan.execution import read
+    from pddl_planner.execution.goal import product_steps, supply_nest
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    line = whole_line
+    reading = read(merged(line))
+    product = by_id_short(line, "Vial2mL")
+    source = supply_nest(reading, product)
+    steps = product_steps(reading, product, delivered=True)
+    compile_with = lambda assume: compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source},  # noqa: E731
+                                                  steps=steps, assume=assume)
+    return compile_with, reading, line
+
+
+def test_the_cheapest_problem_costs_each_action_its_nominal_duration(slice_problem):
+    from pddl_planner.execution.problem import cheapest, nominal_cost
+    compiled = slice_problem[0]({})
+    costed = cheapest(compiled)
+    (metric,) = costed.problem.quality_metrics
+    for action, cost in metric.costs.items():
+        assert float(cost.constant_value()) == nominal_cost(compiled.actions[action.name].capability)
+    assert compiled.problem.quality_metrics == []                       # the compiled problem is left as it was
+
+
+def test_a_station_is_occupied_right_before_the_move_in_and_released_right_after_the_move_out(slice_problem):
+    """Since 18 Dec: no two shuttles head for one point, so a station is held until the unit has left its place."""
+    from pddl_planner.execution.export import held_briefly, solve_plan
+    from pddl_planner.execution.problem import cheapest
+    compiled = slice_problem[0]({})
+    names = [a.action.name for a in held_briefly(compiled, solve_plan(cheapest(compiled), "enhsp-opt")).actions]
+    filling = names.index("FillingModule_Filling")
+    moves = [i for i, name in enumerate(names) if name == "PlanarShuttle1_MoveToPosition"]
+    assert names.index("FillingModule_Occupying") + 1 == max(i for i in moves if i < filling)
+    assert names.index("FillingModule_Releasing") - 1 == min(i for i in moves if i > filling)
+
+
+def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_edges(slice_problem):
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    segments = plan_branches(compile_with)
+    assert [s.outcome and s.outcome.id for s in segments] == [None, "OutOfTolerance", "Failed"]
+    assert segments[1].parent == 0 and segments[0].plan.actions[segments[1].guard].action.name.startswith("FillingModule_Filling")
+    result = export_branches(segments, line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    assert not [f for f in result.findings if f.severity == "error"]
+    after = {(e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
+             for e in result.graph.edges if e.first.endswith("/Filling")}
+    assert {o for _, o in after} == {"InTolerance", "OutOfTolerance"}
+    rejecting = {p for p, o in after if o == "OutOfTolerance"}
+    assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
+
+
+def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
+    """D77 (1): a fill out of tolerance and a failed inspection reject the unit by one Rejecting, with one move to it, and
+    whichever way the unit left the line its station and its shuttle are released once. Joined on Any: one way is taken."""
+    from collections import Counter
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    assert result.findings == () and result.replayed > 0                # every outcome replayed to the goal
+    name = lambda path: path.rsplit("/", 1)[-1]                          # noqa: E731
+    into: dict[str, set] = {}
+    for e in result.graph.edges:
+        into.setdefault(name(e.second), set()).add(name(e.first))
+    held = Counter(name(p).split("_")[0] for p in result.graph.processes)
+    assert held["Rejecting"] == held["Unloading"] == 1
+    for released in ("Releasing_UnloadingModule", "Releasing_PlanarShuttle1"):
+        assert into[released] == {"Unloading", "Rejecting"} and f"{released}_2" not in into
+    joined = {name(p) for p, process in result.graph.processes.items() if process.join is not None}
+    assert joined == {"Rejecting", "Releasing_UnloadingModule", "Releasing_PlanarShuttle1",
+                      *(n for n in into["Rejecting"] if n.startswith("MoveToPosition"))}
+    assert {p.join for p in result.graph.processes.values()} == {None, "Any"}
+    assert set(result.steps) == set(result.graph.processes)
+
+
+def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):
+    """Amended 21 Dec: an Occupying no earlier than the step before it may start, so it runs while the unit's current
+    operation does (Capping's claim during Stoppering), still before the move into its place; a Releasing nothing is
+    ordered after runs beside the guarded step (the loading station released while the vial fills)."""
+    from pddl_planner.execution.export import export_branches, plan_branches
+    compile_with, reading, line = slice_problem
+    result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    edges = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in result.graph.edges}
+    after: dict[str, set] = {}
+    for a, b in edges:
+        after.setdefault(a, set()).add(b)
+
+    def reaches(a, b):
+        stack, seen = [a], set()
+        while stack:
+            x = stack.pop()
+            for y in after.get(x, ()):
+                if y == b:
+                    return True
+                if y not in seen:
+                    seen.add(y)
+                    stack.append(y)
+        return False
+    assert not reaches("Stoppering", "Occupying_CappingModule") and not reaches("Occupying_CappingModule", "Stoppering")
+    assert reaches("Occupying_CappingModule", "MoveToPosition_4")
+    assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")
+    # a station is released beside the move out of it, once the next one is claimed (D68), not after it
+    before = {b: {a for a, y in edges if y == b} for _, b in edges}
+    moves = {a: b for a, b in edges if a.startswith("Occupying_") and b.startswith("MoveToPosition")}
+    for station, following in (("Loading", "Filling"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
+        release, claim = f"Releasing_{station}Module", f"Occupying_{following}Module"
+        assert claim in before[release] and before[release] == before[moves[claim]]
+        assert not reaches(moves[claim], release)

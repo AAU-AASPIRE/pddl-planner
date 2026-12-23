@@ -22,8 +22,8 @@ class ProcessAASBundleTests(unittest.TestCase):
         generator = ProcessAASGenerator()
         capabilities = [
             SimpleNamespace(
-                name="Dispensing",
-                semantic_id="https://example/Capability/Dispensing",
+                name="Filling",
+                semantic_id="https://example/Capability/Filling",
                 resources={"dispensingStation": "https://example/aas/dispensing"},
             )
         ]
