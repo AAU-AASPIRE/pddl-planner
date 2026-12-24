@@ -42,9 +42,8 @@ TASK_KEY = "{task}"
 TASK_KIND = f"{LAB}Task"
 NOTHING = "nothing"                 # the value of an object fluent that has none (`clear`)
 THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
-# The capability sets a line plans with; the auxiliary ones are a module's own steps, transport excepted.
+# The capability sets a line plans with; an auxiliary one where it is done for a task (``planned_with``).
 PLANNED_SETS = ("OfferedCapabilities", "ModuleControl")
-TRANSPORTING = f"{LAB}Transporting"
 REJECTING = f"{LAB}Rejecting"
 OCCUPIED_BY = f"{LAB}OccupiedBy"
 
@@ -123,9 +122,14 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
 
 
 def planned_with(capability) -> bool:
-    """Whether the line plans with `capability`: an offered or module-control one, or a transport."""
+    """Whether the line plans with `capability`: an offered or module-control one, or an auxiliary one its resource does for
+    the task it serves (it needs OccupiedBy to be a subject: a shuttle's moves, its landing). The others are a module's own
+    steps, or the executor's (stopping what failed)."""
+    from modplan.execution import model as m
     sets = capability.path.split("/")
-    return (len(sets) > 1 and sets[1] in PLANNED_SETS) or capability.meaning == TRANSPORTING
+    return (len(sets) > 1 and sets[1] in PLANNED_SETS) or any(
+        isinstance(t, m.Condition) and t.property == OCCUPIED_BY and t.op == "eq" and isinstance(t.operand, m.SubjectRef)
+        for t in capability.pre)
 
 
 def element_at(envs: list[dict], identity: str) -> Optional[dict]:

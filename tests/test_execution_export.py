@@ -38,19 +38,22 @@ def test_every_step_is_a_process_occupying_and_releasing_included(exported):
     leaves = {p.rsplit("/", 1)[-1] for p in result.graph.processes}
     assert leaves == {"Occupying_PlanarShuttle1", "MoveToPosition", "Occupying_FillingModule", "Filling", "MoveToPosition_2",
                       "Releasing_FillingModule", "Occupying_UnloadingModule", "Unloading", "Releasing_UnloadingModule",
-                      "Releasing_PlanarShuttle1"}
+                      "Releasing_PlanarShuttle1", "Landing", "Levitating"}
 
 
 def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(exported):
     """The shuttle is released once Unloading has taken the vial off it (plan D61: occupying the unloading station moves
     nothing). Filling's assumed outcome guards the edges after it. The shuttle keeps the vial until then and brings it to
-    the unloading station's processing point, where Unloading's robot takes it."""
+    the unloading station's processing point, where Unloading's robot takes it. It lands for Filling, which needs it landed,
+    and levitates to move on (D81)."""
     result, _, _ = exported
     assert _order(result.graph) == [
-        ("Filling", "MoveToPosition_2", "InTolerance"),
+        ("Filling", "Levitating", "InTolerance"),
         ("Filling", "Occupying_UnloadingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
-        ("MoveToPosition", "Filling", None),
+        ("Landing", "Filling", None),
+        ("Levitating", "MoveToPosition_2", None),
+        ("MoveToPosition", "Landing", None),
         ("MoveToPosition_2", "Unloading", None),
         ("Occupying_FillingModule", "Filling", None),
         ("Occupying_PlanarShuttle1", "MoveToPosition", None),

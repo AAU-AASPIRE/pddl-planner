@@ -34,7 +34,8 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     station = next(s.bound[0] for s in plan if s.capability.path.endswith("/Unloading"))
     assert set(step) == {(shuttle, "Occupying"), (shuttle, "MoveToPosition"), (module, "Occupying"), (module, "Filling"),
                          (module, "Releasing"), (station, "Occupying"), (station, "Unloading"), (station, "Releasing"),
-                         (shuttle, "Releasing")}
+                         (shuttle, "Releasing"), (shuttle, "Landing"), (shuttle, "Levitating")}
+    assert step[(shuttle, "MoveToPosition")] < step[(shuttle, "Landing")] < step[(module, "Filling")] < step[(shuttle, "Levitating")]
     served, move, occupy, fill = (plan[step[k]] for k in ((shuttle, "Occupying"), (shuttle, "MoveToPosition"),
                                                          (module, "Occupying"), (module, "Filling")))
     assert served.bound == {0: shuttle, 1: TASK_KEY}                      # the shuttle moves for the task it serves (D50)
@@ -61,7 +62,7 @@ def test_what_it_relaxed_is_reported(slice_):
     losses = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch).losses
     filling = [l for l in losses if "/Filling" in l.path]
     assert {l.construct for l in filling} == {"invariant", "duration", "output", "oneOf"}
-    assert sum(l.construct == "invariant" for l in filling) == 3
+    assert sum(l.construct == "invariant" for l in filling) == 4
     assert next(l for l in filling if l.construct == "oneOf").path.endswith("#OutOfTolerance")
 
 

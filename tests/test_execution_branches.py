@@ -91,7 +91,7 @@ def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
 
 def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):
     """Amended 21 Dec: an Occupying no earlier than the step before it may start, so it runs while the unit's current
-    operation does (Capping's claim during Stoppering), still before the move into its place; a Releasing nothing is
+    operation does (Capping's claim while the shuttle levitates from Stoppering, D81), still before the move into its place; a Releasing nothing is
     ordered after runs beside the guarded step (the loading station released while the vial fills)."""
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
@@ -112,7 +112,9 @@ def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_
                     seen.add(y)
                     stack.append(y)
         return False
-    assert not reaches("Stoppering", "Occupying_CappingModule") and not reaches("Occupying_CappingModule", "Stoppering")
+    up = next(b for a, b in edges if a == "Stoppering" and b.startswith("Levitating"))
+    assert not reaches(up, "Occupying_CappingModule") and not reaches("Occupying_CappingModule", up)
+    assert not reaches("Capping", "Occupying_InspectionModule") and not reaches("Occupying_InspectionModule", "Capping")
     assert reaches("Occupying_CappingModule", "MoveToPosition_4")
     assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")
     # a station is released beside the move out of it, once the next one is claimed (D68), not after it
