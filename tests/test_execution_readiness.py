@@ -63,3 +63,38 @@ def test_aborted_ones_are_cleared_first_and_the_plan_exports_as_a_graph(line):
     assert len(exported.graph.processes) == 6
     # The resources the goal names are its own, not interchangeable: each role restricted to its instance.
     assert sorted(r.only for r in exported.graph.roles.values()) == sorted([(table,), (shuttle,)])
+
+
+# What a free resource reports has to be as a plan assumes it starts (D81: a shuttle levitated), or the order's first move
+# would wait for ever.
+AAS = "https://smartproductionlab.aau.dk/aas/"
+
+
+def _for_an_order(line, **values):
+    from types import SimpleNamespace
+    pytest.importorskip("modorder")
+    from modorder.planning import Planner
+    order = SimpleNamespace(id=AAS + "Order0001", product=AAS + "Vial2mL", line=None)
+    values = {"PackMLState": LAB + "PackMLExecute", "UnitMode": LAB + "ProductionMode", **values}
+    states = {AAS + "PlanarShuttle1": {"state": values["PackMLState"], "mode": values["UnitMode"],
+                        "values": {LAB + k: v for k, v in values.items()}}}
+    return Planner().readiness(order, line, states)
+
+
+def test_a_free_shuttle_left_landed_is_levitated_first(line):
+    found = _for_an_order(line, Landed="true")
+    assert found is not None and not found.reasons and not found.warnings
+    text = str(found.environment)
+    assert "Levitating" in text and "Occupying" in text and "Releasing" in text and "MoveToPosition" not in text
+
+
+def test_nothing_is_to_do_where_it_is_levitated_or_serves_a_task(line):
+    assert _for_an_order(line, Landed="false") is None
+    assert _for_an_order(line, Landed="true", OccupiedBy="urn:task:1") is None
+
+
+def test_one_that_stopped_landed_is_brought_up_and_levitated(line):
+    found = _for_an_order(line, Landed="true", PackMLState=LAB + "PackMLStopped")
+    assert found is not None and not found.reasons and not found.warnings
+    text = str(found.environment)
+    assert "Resetting" in text and "Levitating" in text
