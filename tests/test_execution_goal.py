@@ -161,13 +161,13 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
     assert sorted(by_batch) == sorted(by_steps)         # the same actions; independent ones in the search's order
 
 
-def test_scrap_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
+def test_rejecting_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
     """The station's Rejecting states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
     other than InTolerance, of those the line can leave it with."""
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     for compiled in (_compiled(setting, None, PDDL21_NUMERIC), _with_steps(setting, {"Filling"}, PDDL21_NUMERIC)):
-        (scrap,) = [a for a in compiled.problem.actions if a.name.endswith("_Rejecting")]
-        needs = " ".join(str(p) for p in scrap.preconditions).lower()
+        (rejecting,) = [a for a in compiled.problem.actions if a.name.endswith("_Rejecting")]
+        needs = " ".join(str(p) for p in rejecting.preconditions).lower()
         assert "fillresult" in needs and "outoftolerance" in needs and "intolerance)" not in needs
 
 
@@ -278,9 +278,9 @@ def _whole(whole, formalism):
 def test_the_whole_line_rejects_a_unit_out_of_tolerance_or_failed_and_nothing_else(whole):
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     compiled = _whole(whole, PDDL21_NUMERIC)
-    scraps = {n.rsplit("_", 1)[-1]: a for n, a in ((a.name, a) for a in compiled.problem.actions) if "_Rejecting" in n}
-    assert set(scraps) == {"OutOfTolerance", "Failed"}
-    assert "inspectionresult" in " ".join(str(p) for p in scraps["Failed"].preconditions).lower()
+    rejectings = {n.rsplit("_", 1)[-1]: a for n, a in ((a.name, a) for a in compiled.problem.actions) if "_Rejecting" in n}
+    assert set(rejectings) == {"OutOfTolerance", "Failed"}
+    assert "inspectionresult" in " ".join(str(p) for p in rejectings["Failed"].preconditions).lower()
     steps = {info.step for info in compiled.actions.values()}
     assert {"Filling", "Stoppering", "Capping", "Inspection"} <= steps
 
