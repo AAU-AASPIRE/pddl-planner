@@ -42,11 +42,15 @@ def test_an_outcome_no_order_is_guarded_by_counts_as_a_run():
 
 def test_releases_in_a_row_follow_the_step_before_them_whatever_order_the_plan_ran_them_in():
     """Else a branch that released the station first and one that released the shuttle first would share neither."""
-    from pddl_planner.execution.export import RELEASING, TRANSPORTING, _claims
+    from modplan.execution.model import Effect, Fluent, SubjectRef
+    from pddl_planner.execution.export import END, LOCATION, RELEASING, START, _claims
+    moved = (Effect("End/Term_00", Fluent("End/Term_00/Term_00", LOCATION, SubjectRef(0)), "assign", SubjectRef(1)),)
+
     def ordered(*meanings):
-        return _claims([SimpleNamespace(capability=SimpleNamespace(meaning=m)) for m in meanings], set())
+        steps = [SimpleNamespace(capability=SimpleNamespace(meaning=m, start=(), end=moved if m == "Move" else ())) for m in meanings]
+        return {(a[0], b[0]) for a, b in _claims(steps, set()) if (a[1], b[1]) == (END, START)}
     assert ordered("Unloading", RELEASING, RELEASING) == {(0, 1), (0, 2)}
-    assert ordered("Filling", "Claim", TRANSPORTING, RELEASING, RELEASING) == set()     # as soon as the move may start (D68)
+    assert ordered("Filling", "Claim", "Move", RELEASING, RELEASING) == set()     # as soon as the move may start (D68)
     assert ordered(RELEASING, RELEASING) == set()
 
 

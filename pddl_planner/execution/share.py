@@ -23,13 +23,14 @@ LIMIT = 4096                                            # runs of a graph (outco
 
 def share(steps: list, pairs: list) -> dict[int, int]:
     """Each step that is left out -> the one kept in its place (the earlier). ``steps``: what each step is, equal where two
-    are the same; ``pairs``: the order as (i, j, the meaning of i's outcome that guards it or None), by their indices."""
+    are the same; ``pairs``: the order as (i, j, the meaning of i's outcome that guards it or None[, its relation where it
+    has one]), by their indices."""
     ran = _runs(len(steps), pairs)
     if ran is None:
         return {}
     after: dict[int, set] = {i: set() for i in range(len(steps))}
-    for i, j, guard in pairs:
-        after[i].add((j, guard))
+    for i, j, *how in pairs:                            # guard and relation
+        after[i].add((j, *how))
     instead: dict[int, int] = {}
     found = True
     while found:                                        # a pair shared may make the steps before it lead to the same
@@ -42,7 +43,7 @@ def share(steps: list, pairs: list) -> dict[int, int]:
                 ran[a] |= ran[b]
                 del after[b]
                 for i, following in after.items():
-                    after[i] = {(a if j == b else j, guard) for j, guard in following}
+                    after[i] = {(a if j == b else j, *how) for j, *how in following}
             if found:
                 break
     return {b: _kept(instead, b) for b in instead}
@@ -57,14 +58,19 @@ def _kept(instead: dict[int, int], i: int) -> int:
 def _runs(count: int, pairs: list) -> Optional[list[set]]:
     """Each step -> the runs it is part of, over every combination of the outcomes that guard an order and one more that
     guards none; None with more than ``LIMIT`` runs."""
+    from modplan.execution.graph import END_TO_END
     into: dict[int, list] = {i: [] for i in range(count)}
     outcomes: dict[int, set] = {}
-    for i, j, guard in pairs:
+    before: dict[int, set] = {i: set() for i in range(count)}
+    for i, j, guard, *relation in pairs:
+        before[j].add(i)
+        if relation == [END_TO_END]:                      # it decides nothing at j's start (17.2)
+            continue
         into[j].append((i, guard))
         if guard is not None:
             outcomes.setdefault(i, set()).add(guard)
     runs: list[dict] = [{}]                             # a run: each step that ran -> the outcome it ended with
-    for step in TopologicalSorter({j: {i for i, _ in edges} for j, edges in into.items()}).static_order():
+    for step in TopologicalSorter(before).static_order():
         grown = []
         for run in runs:
             if into[step] and not any(i in run and guard in (None, run[i]) for i, guard in into[step]):

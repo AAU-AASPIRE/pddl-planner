@@ -102,3 +102,34 @@ def test_a_shared_step_runs_in_the_way_that_applies_and_is_refused_where_none_do
     assert _filled(SHARED, reject=("Reject_other", "Reject")) == 7
     with pytest.raises(Refused, match="Reject.*does not apply"):
         _filled(SHARED, reject=("Reject_other",))
+
+
+def _overlapping(makes: str) -> int:
+    """The replay of a move that may set off with the claim of its place and ends after it: the claim needs the place free,
+    the move changes the fluent ``makes``."""
+    from modplan.execution.graph import END_TO_END, START_TO_START, Edge, Graph, Process
+    from pddl_planner.execution.replay import Way, replay
+    from unified_planning.shortcuts import BoolType, Fluent, InstantaneousAction, Problem
+    problem = Problem("ahead")
+    free, claimed, there = (problem.add_fluent(Fluent(n, BoolType()), default_initial_value=n == "free") for n in ("free", "claimed", "there"))
+    claim, move = InstantaneousAction("Claim"), InstantaneousAction("Move")
+    claim.add_precondition(free)
+    claim.add_effect(claimed, True)
+    move.add_precondition(claimed)                      # by its end only
+    move.add_effect(there, True)
+    if makes == "free":
+        move.add_effect(free, False)
+    problem.add_actions([claim, move])
+    problem.add_goal(there)
+    ends = {"Claim": (), "Move": tuple(move.preconditions)}
+    compiled = SimpleNamespace(problem=problem, actions={n: SimpleNamespace(outcome=None, end_conditions=late) for n, late in ends.items()})
+    edges = tuple(Edge(f"Claim_Move_{relation}", "Claim", "Move", None, relation=relation) for relation in (START_TO_START, END_TO_END))
+    return replay(compiled, Graph("urn:test", "urn:test:graph", "Test", {n: Process(n) for n in ends}, edges),
+                  {n: [Way(compiled, problem.action(n)())] for n in ends})
+
+
+def test_a_process_that_overlaps_another_may_not_change_what_that_one_needs():
+    from pddl_planner.execution.problem import Refused
+    assert _overlapping("there") == 3
+    with pytest.raises(Refused, match="Move: it changes what Claim needs"):
+        _overlapping("free")

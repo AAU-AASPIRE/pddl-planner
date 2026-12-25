@@ -28,10 +28,12 @@ from typing import Optional, Sequence
 
 from aas_model.constants import LAB
 
-from .problem import TASK_KEY, UNIT_KEY, Compiled, Refused, Step, step_of
+from .problem import OCCUPIED_BY, TASK_KEY, UNIT_KEY, Compiled, Refused, Step, fluents, step_of
 from .skill import parameters
 
-OCCUPYING, RELEASING, TRANSPORTING = f"{LAB}Occupying", f"{LAB}Releasing", f"{LAB}Transporting"     # named after their resource too: one per resource
+OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
+LOCATION = f"{LAB}Location"                            # where a resource is: what changes it is a move
+START, END = 0, 1                                      # a step's two events: the order is kept between these (17.1)
 STRUCTURES = "ProcessStructures"                       # the Process AAS's submodel of graphs (D77)
 STRUCTURE = f"{STRUCTURES}/Main"                       # the one the planner writes: the paths in it start with this
 
@@ -82,7 +84,8 @@ def held_briefly(compiled: Compiled, plan):
 
     def touches(a, aas: Optional[str]) -> bool:
         """Whether ``a`` is a move from or to a place of ``aas`` (a parameter that is one of its elements)."""
-        if aas is None or meaning(a) not in (TRANSPORTING,):
+        info = compiled.actions.get(a.action.name)
+        if aas is None or info is None or not _moves(info.capability):
             return False
         return any(compiled.objects.get(str(p.object()) if p.is_object_exp() else "", "").startswith(aas + "/")
                    for p in a.actual_parameters)
@@ -119,6 +122,19 @@ def held_briefly(compiled: Compiled, plan):
             trial = actions[:into] + [a] + [x for x in actions[into:] if x is not a]
             if valid(trial):
                 actions[:] = trial
+    # Of claims made one after the other, those the step after them needs by its end only (a Post of its, D82 (1)) last: that
+    # step waits for the others before it starts.
+    steps = [step_of(compiled, a) for a in actions]
+    for i in range(len(actions)):
+        if meaning(actions[i]) != OCCUPYING or (i and meaning(actions[i - 1]) == OCCUPYING):
+            continue
+        end = next((j for j in range(i, len(actions)) if meaning(actions[j]) != OCCUPYING), len(actions))
+        if end < len(actions):
+            late = [_by_its_end(steps[k], steps[end], compiled.owners) for k in range(i, end)]
+            trial = actions[:i] + [actions[k] for wanted in (False, True) for k in range(i, end) if late[k - i] is wanted] + actions[end:]
+            if trial != actions and valid(trial):
+                actions[:] = trial
+                steps = [step_of(compiled, a) for a in actions]
     return SequentialPlan(actions, problem.environment)
 
 
@@ -204,18 +220,18 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
         # An Occupying between the steps the plan ran around it (before the move in), a Releasing beside the move out:
         # a claim made when the unit is about to come, not as soon as the order allows, and the place held until the
         # unit goes (D58: a resource held as briefly as the plan allows, in the graph too).
-        before = _claims(found, before)
-        order = _guarded(found, before)
+        owners = segment.compiled.owners
+        order = _guarded(found, _claims(found, _events(found, before, owners), owners))
         base = offset[k] = len(steps)
         steps += found
         instances += [[Way(segment.compiled, a)] for a in segment.plan.actions]
-        pairs += [(base + i, base + j, g) for i, j, g in _pairs(found, order)]
+        pairs += [(base + i, base + j, g, r) for i, j, g, r in _pairs(found, order)]
         if segment.parent is not None:
-            first = [i for i in range(len(found)) if not any((h, i) in order for h in range(len(found)))]
+            later = {i for _, (i, event) in order if event == START}
             guarded = offset[segment.parent] + segment.guard
-            pairs += [(guarded, base + i, segment.outcome.meaning) for i in first]
+            pairs += [(guarded, base + i, segment.outcome.meaning, None) for i in range(len(found)) if i not in later]
             instances[guarded].append(Way(segment.compiled, _again(segment.compiled.problem, instances[guarded][0].instance)))
-    pairs.sort(key=lambda p: (p[0], p[1], p[2] or ""))
+    pairs.sort(key=_by_name)
     return _flat(segments[0].compiled, steps, pairs, list(envs), process, reading, instances)
 
 
@@ -243,7 +259,7 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     AAS environments; ``reading``: their reading. Refused where the graph breaks an error rule of section 17.8 (a guard no
     outcome of the bound capability has)."""
     steps, before = deorder(compiled, plan)
-    return _flat(compiled, steps, _pairs(steps, before), list(envs), process, reading, list(plan.actions))
+    return _flat(compiled, steps, _pairs(steps, _events(steps, before, compiled.owners)), list(envs), process, reading, list(plan.actions))
 
 
 def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Optional[tuple] = None,
@@ -281,8 +297,7 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
             instances[a] = [*instances[a], *instances[b]]
         kept = {i: k for k, i in enumerate(i for i in range(len(steps)) if i not in instead)}
         steps, instances = [steps[i] for i in kept], [instances[i] for i in kept]
-        pairs = sorted({(kept[instead.get(i, i)], kept[instead.get(j, j)], g) for i, j, g in pairs},
-                       key=lambda p: (p[0], p[1], p[2] or ""))
+        pairs = sorted({(kept[instead.get(i, i)], kept[instead.get(j, j)], g, r) for i, j, g, r in pairs}, key=_by_name)
     joined = {kept[a] for a in instead.values()} if instead else set()
     graph, leaves, names, planned = _built(steps, pairs, envs, process, compiled.product, compiled.named)
     processes, origin = dict(graph.processes), {path: None for path in graph.processes}
@@ -306,7 +321,7 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
 
 def _graph(steps: list[Step], before: set, envs: list[dict], process: dict, product: str = ""):
     """The flat graph of a deordered plan (``before``: its order), and each process's Step; nothing carried over."""
-    graph, leaves, *_ = _built(steps, _pairs(steps, before), envs, process, product)
+    graph, leaves, *_ = _built(steps, _pairs(steps, _events(steps, before)), envs, process, product)
     return graph, leaves
 
 
@@ -325,62 +340,69 @@ def _process(name: str) -> str:
     return f"{STRUCTURE}/Processes/{name}"
 
 
-def _claims(steps: list[Step], before: set) -> set:
-    """The deordered plan's order with the holds the graph keeps (D58 (5), D59 (3), amended 21 Dec): an Occupying before
-    the step the plan ran after it (the move into the resource's place, or its first use), and no earlier than the step
-    the plan ran before it may start (after that step's predecessors), so a claim is made while the unit's current
+def _claims(steps: list[Step], order: set, owners: Optional[dict] = None) -> set:
+    """The deordered plan's order (``_events``) with the holds the graph keeps (D58 (5), D59 (3), amended 21 Dec): an Occupying
+    before the step the plan ran after it (the move into the resource's place, or its first use), and no earlier than the
+    step the plan ran before it may start (after that step's predecessors), so a claim is made while the unit's current
     operation runs and a wait for the resource overlaps that operation instead of following it; a Releasing after the
     step before it, but where that is the move out of the resource's place, as soon as that move may start (D68): the
-    next unit's claim and its way there overlap the leaving. Not earlier: until the unit has claimed where it goes next
+    next unit's claim and its way there overlap the leaving. Not earlier: until the unit's turn has come where it goes next
     it stands in the place. That no two carriers meet in it is the transport's (it lets one in once the other has left).
     Several released one after the other each follow the step before them all: the plan's order among them is chance (23
-    Dec), and it would keep apart what two branches end with (``share``)."""
+    Dec), and it would keep apart what two branches end with (``share``). A move that needs the resource only when it has
+    arrived (its Post, D82 (1)) starts once the Occupying has, and ends after it."""
     kinds = [getattr(step.capability, "meaning", None) for step in steps]
-    order = set(before)
+    given, order, owners = order, set(order), owners or {}
     for i, kind in enumerate(kinds):
         if kind == OCCUPYING:
             if i + 1 < len(steps):
-                order.add((i, i + 1))
-            if i > 0:
-                order |= {(k, i) for k, j in before if j == i - 1}
+                order |= _overlapping(i, i + 1) if _by_its_end(steps[i], steps[i + 1], owners) else {_after(i, i + 1)}
+            order |= {(e, (i, START)) for e, f in given if f == (i - 1, START)}
     order = _closed(order)
     for i, kind in enumerate(kinds):
         last = next((k for k in range(i - 1, -1, -1) if kinds[k] != RELEASING), None)
         if kind == RELEASING and last is not None:
-            order |= {(k, i) for k, j in order if j == last} if kinds[last] == TRANSPORTING else {(last, i)}
+            order |= ({(e, (i, START)) for e, f in order if f == (last, START)} if _moves(steps[last].capability)
+                      else {_after(last, i)})
     return _closed(order)
 
 
-def _guarded(steps: list[Step], before: set) -> set:
+def _guarded(steps: list[Step], order: set) -> set:
     """The order with each guarded step's place fixed (closed). A step whose outcome the plan assumed guards the edges
     after it, and a node runs when one edge into it holds (17.2), so a step beside it with a step after it could lead
     past the guard: a step the plan ran after the guarded step is ordered after it; one the plan ran before it is ordered
     before it, unless nothing is ordered after it (amended 21 Dec): then it runs beside the guarded step and leads
     nowhere (a station released while the next one fills). The replay checks that it interferes with no order."""
-    kept = list(range(len(steps)))
-    order = set(before)
-    guards = sorted(i for i in kept if steps[i].outcome is not None)
-    for g in guards:
-        for p in kept:
-            if p == g or (p, g) in order or (g, p) in order:
+    order = set(order)
+    for g in (i for i, step in enumerate(steps) if step.outcome is not None):
+        for p in range(len(steps)):
+            if p == g or _after(p, g) in order or _after(g, p) in order:
                 continue
             if p > g:
-                order.add((g, p))
-                continue
-            if any((p, j) in order for j in kept):
-                order.add((p, g))
+                order.add(_after(g, p))
+            elif any(a[0] == p and b[0] != p for a, b in order):
+                order.add(_after(p, g))
         order = _closed(order)
     return order
 
 
-def _pairs(steps: list[Step], before: set) -> list[tuple]:
-    """The plan's direct order, (i, j, the outcome of i that guards it or None), with each guarded step's place fixed
-    (``_guarded``)."""
-    kept = list(range(len(steps)))
-    order = _guarded(steps, before)
-    guards = {i: steps[i].outcome.meaning for i in kept if steps[i].outcome is not None}
-    direct = sorted((i, j) for i, j in order if not any((i, k) in order and (k, j) in order for k in kept))
-    return [(i, j, guards.get(i)) for i, j in direct]
+def _pairs(steps: list[Step], order: set) -> list[tuple]:
+    """The plan's direct order, (i, j, the outcome of i that guards it or None, its relation or None: j starts once i has
+    ended), with each guarded step's place fixed (``_guarded``)."""
+    from modplan.execution.graph import END_TO_END, START_TO_START
+    order = _guarded(steps, order)
+    after: dict = {}
+    for a, b in order:
+        after.setdefault(a, set()).add(b)
+    relations = {(END, START): None, (START, START): START_TO_START, (END, END): END_TO_END}
+    found = []
+    for a, b in order:
+        if a[0] == b[0] or any(b in after.get(c, ()) for c in after[a]):
+            continue                                    # a step's own two events, or what others between them say already
+        relation = relations[a[1], b[1]]
+        outcome = steps[a[0]].outcome if relation is None else None
+        found.append((a[0], b[0], getattr(outcome, "meaning", None), relation))
+    return sorted(found, key=_by_name)
 
 
 def _structure(process: dict) -> tuple[str, str]:
@@ -471,15 +493,16 @@ class _Roles:
 
 
 def _edges(pairs, names: dict) -> list:
-    """Precedes edges for (i, j, outcome or None), named apart from each other, sorted by name."""
+    """Precedes edges for (i, j, outcome or None, relation or None), named apart from each other, sorted by name."""
     from modplan.execution.graph import Edge
     taken, edges = set(), []
-    for i, j, guard in pairs:
-        name, n = f"{names[i]}_{names[j]}", 2
+    for i, j, guard, relation in pairs:
+        base = f"{names[i]}_{names[j]}" + (f"_{relation}" if relation else "")
+        name, n = base, 2
         while name in taken:
-            name, n = f"{names[i]}_{names[j]}_{n}", n + 1
+            name, n = f"{base}_{n}", n + 1
         taken.add(name)
-        edges.append(Edge(f"{STRUCTURE}/Precedes/{name}", _process(names[i]), _process(names[j]), outcome=guard))
+        edges.append(Edge(f"{STRUCTURE}/Precedes/{name}", _process(names[i]), _process(names[j]), outcome=guard, relation=relation))
     return sorted(edges, key=lambda e: e.path)
 
 
@@ -499,14 +522,99 @@ def _product_steps(compiled: Compiled, process: dict) -> dict:
     return found if served & set(found) else {}
 
 
+def _by_name(pair: tuple) -> tuple:
+    return pair[0], pair[1], pair[2] or "", pair[3] or ""
+
+
+def _after(i: int, j: int) -> tuple:
+    """Step j starts once step i has ended."""
+    return (i, END), (j, START)
+
+
+def _overlapping(i: int, j: int) -> set:
+    """Step j starts once step i has started, and ends once i has ended."""
+    return {((i, START), (j, START)), ((i, END), (j, END))}
+
+
 def _closed(order: set) -> set:
-    """The transitive closure of an order given as pairs."""
-    closed = set(order)
-    while True:
-        more = {(a, d) for a, b in closed for c, d in closed if b == c} - closed
-        if not more:
-            return closed
-        closed |= more
+    """The transitive closure of an order between the steps' events, given as pairs; a step starts before it ends."""
+    after: dict = {}
+    for a, b in order:
+        after.setdefault(a, set()).add(b)
+        for i, _ in (a, b):
+            after.setdefault((i, START), set()).add((i, END))
+    closed = set()
+    for a in after:
+        stack, seen = list(after[a]), set()
+        while stack:
+            b = stack.pop()
+            if b not in seen:
+                seen.add(b)
+                stack.extend(after.get(b, ()))
+        closed |= {(a, b) for b in seen}
+    return closed
+
+
+def _moves(capability) -> bool:
+    """Whether the capability takes something from one place to another: it changes where a resource is."""
+    return any(f.property == LOCATION for f in fluents((capability.start, capability.end), True))
+
+
+def _touched(step: Step, terms, effects: bool, owners: dict) -> set:
+    """What ``terms`` of the step change (``effects``) or read: (property, whose), a place's occupant its resource's (17.4)."""
+    found = set()
+    for fluent in fluents(terms, effects):
+        whose = step.bound.get(getattr(fluent.subject, "index", None))
+        found.add((fluent.property, owners.get(whose, whose) if fluent.property == OCCUPIED_BY else whose))
+    return found
+
+
+def _meet(some: set, others: set) -> bool:
+    """Whether two sets of (property, whose) have one in common; None: anyone's."""
+    return any(p == q and (a == b or None in (a, b)) for p, a in some for q, b in others)
+
+
+def _by_its_end(first: Step, second: Step, owners: dict) -> bool:
+    """Whether ``second`` needs ``first`` by its end only (5.6): what first changes is in a Post another step brings about
+    of second's, and in nothing second needs earlier or changes itself."""
+    at_end = getattr(second, "at_end", ())
+    if not at_end:
+        return False
+    a, b = first.capability, second.capability
+    changes = _touched(first, (a.start, a.during, a.end), True, owners)
+    if not _meet(changes, _touched(second, at_end, False, owners)):
+        return False
+    reads = _touched(first, (a.pre, a.invariant, a.post, a.start, a.during, a.end, a.duration), False, owners)
+    needs = _touched(second, (b.pre, b.invariant, b.start, b.during, b.end, b.duration), False, owners)
+    own = _touched(second, (b.start, b.during, b.end), True, owners)
+    unit = second.within is not None and any(whose in (UNIT_KEY, None) for _, whose in changes)     # a product step's Pre is the product's
+    return not unit and not _meet(changes, needs | own) and not _meet(reads, own)
+
+
+def _related(first: Step, second: Step, owners: dict) -> bool:
+    """Whether one of two steps changes what the other reads or changes: their order matters."""
+    def all_of(step, effects):
+        c = step.capability
+        return _touched(step, (c.pre, c.invariant, c.post, c.start, c.during, c.end, c.duration), effects, owners)
+    a, b = all_of(first, True), all_of(second, True)
+    return _meet(a, b | all_of(second, False)) or _meet(b, all_of(first, False))
+
+
+def _events(steps: list[Step], before: set, owners: Optional[dict] = None) -> set:
+    """The deordered plan's order (``before``: (i, j), step i before step j, transitive) as one between the steps' events
+    (closed): j starts once i has ended, but where j needs i by its end only (``_by_its_end``) it starts once i has started
+    and ends once i has ended. ``owners``: a place -> the AAS that holds it."""
+    owners = owners or {}
+    overlap = {(i, j) for i, j in before if _by_its_end(steps[i], steps[j], owners)}
+    if not overlap:
+        return _closed({_after(i, j) for i, j in before})
+    order = set()
+    for i, j in before:
+        if (i, j) in overlap:
+            order |= _overlapping(i, j)
+        elif _related(steps[i], steps[j], owners) or not any((i, k) in before and (k, j) in before for k in range(len(steps))):
+            order.add(_after(i, j))                     # else only a step between the two orders them
+    return _closed(order)
 
 
 def _subjects(step: Step, envs: list[dict], roles: "_Roles") -> tuple:

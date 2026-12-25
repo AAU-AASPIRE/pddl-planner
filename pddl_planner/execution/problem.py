@@ -28,7 +28,7 @@ engine (`enhsp-opt`) minimises; a plan without a needless step (a move there and
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Iterable, Mapping, Optional
 
 from aas_model.constants import LAB, TYPE_AAS
@@ -72,6 +72,8 @@ class ActionInfo:
     outcome: Optional[object] = None
     step: Optional[str] = None                          # the product's step it carries out (its NodeId), plan D49 (2)
     within: Optional[str] = None                        # that step's RequiredCapability (its idShort path in the product)
+    at_end: tuple = ()                                  # its Posts another action brings about: needed by its end only (5.6)
+    end_conditions: tuple = ()                          # their preconditions in the problem, where an action is one instant
 
 
 @dataclass
@@ -84,6 +86,7 @@ class Compiled:
     unit: dict = field(default_factory=dict)            # the unit's initial values: property -> value (admission)
     product: str = ""                                   # the id of the product's AAS (what the unit's constants are read from)
     named: frozenset = frozenset()                      # the AASs the goal names (its fixed subjects): not interchangeable
+    owners: dict = field(default_factory=dict)          # an element among the objects -> the AAS that holds it
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,7 @@ class Step:
     bound: dict
     outcome: Optional[object] = None
     within: Optional[str] = None                        # the step's RequiredCapability its requirement subjects are bound to
+    at_end: tuple = ()                                  # the Posts another step has to have brought about by its end (5.6)
 
 
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
@@ -188,7 +192,6 @@ def nominal_cost(capability) -> float:
 
 def cheapest(compiled: Compiled) -> Compiled:
     """``compiled`` with the plan metric (D58): the sum of its actions' nominal costs (``nominal_cost``) to minimise."""
-    import dataclasses
     from fractions import Fraction
     from unified_planning.shortcuts import MinimizeActionCosts, Real
     problem = compiled.problem.clone()
@@ -198,7 +201,7 @@ def cheapest(compiled: Compiled) -> Compiled:
         info = compiled.actions.get(action.name)
         costs[action] = Real(Fraction(str(nominal_cost(info.capability))) if info is not None else Fraction(0))
     problem.add_quality_metric(MinimizeActionCosts(costs))
-    return dataclasses.replace(compiled, problem=problem)
+    return replace(compiled, problem=problem)
 
 
 def solve(compiled: Compiled, engine: str = "enhsp") -> list[Step]:
@@ -223,7 +226,7 @@ def step_of(compiled: Compiled, action_instance) -> Step:
     values = dict(zip(names, (str(v.object()) if hasattr(v, "object") else str(v) for v in action_instance.actual_parameters)))
     for index, name in info.parameters:
         bound[index] = compiled.objects[values[name]]
-    return Step(action_instance.action.name, capability, bound, info.outcome, info.within)
+    return Step(action_instance.action.name, capability, bound, info.outcome, info.within, info.at_end)
 
 
 # ── The compiler ─────────────────────────────────────────────────────────────
@@ -276,6 +279,7 @@ class _Compiler:
         self.iris: dict[str, str] = {}                  # object name -> IRI
         self.fluents: dict[str, tuple[object, str]] = {}  # property -> (UP fluent, kind: number|boolean|object)
         self.losses: list[Loss] = []
+        self.places_occupied = False                    # whether a condition asks whom a place is occupied by (17.4)
         self.knowledge = {}
         for k in reading.knowledge:
             if k.property and k.property not in self.knowledge:
@@ -446,6 +450,8 @@ class _Compiler:
             return None
         fluent, kind = self._fluent(term.property, term.operand)
         subject = subjects[term.subject.index]
+        if term.property == OCCUPIED_BY and _is_element(capability.subjects[term.subject.index]):
+            self.places_occupied = True
         if kind == "object":
             value = self._value(term.operand, capability, subjects, numeric=False)
             if term.op == "eq":
@@ -570,8 +576,17 @@ class _Compiler:
                            f"{other.id}: the tree switches on the outcome and replans")
             for effect in nominal.effects:                      # each OneOf its own nominal outcome
                 self._effect(effect, capability, subjects, action, olds)
+        at_end, end_conditions = [], []
         for term in capability.post:
-            self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
+            condition = None if _brings_about(capability, term) else self._at_end(term, capability, subjects, action)
+            if condition is None:
+                self._loss(capability, term.path, "post", "relaxed", "the tree checks it after the call")
+                continue
+            action.add_precondition(condition)
+            at_end.append(term)
+            end_conditions.append(condition)
+            self._loss(capability, term.path, "post", "relaxed",
+                       "another action's to bring about: a precondition here; the graph orders the ends of the two (17.1)")
         if step is not None or disposed is not None:
             # The product's conditions on the unit (its steps', its disposition's), not the resource's (D49 (2), (4)).
             unit = self._unit_parameter(capability, subjects)
@@ -584,7 +599,8 @@ class _Compiler:
         self._within = None
         self.problem.add_action(action)
         return name, ActionInfo(capability, tuple(params), outcome,
-                                step.node if step else None, step.requirement.path if step else None)
+                                step.node if step else None, step.requirement.path if step else None,
+                                tuple(at_end), tuple(end_conditions))
 
     def _nominal(self, one_of):
         """The outcome a sequential plan assumes: the one the capability says is the expected one (its ExpectedOutcome, D77
@@ -648,6 +664,33 @@ class _Compiler:
             raise Refused(f"{capability.path}: carries out a step of the product, but has {len(found)} units among its subjects")
         return subjects[found[0]]
 
+    def _at_end(self, term, capability, subjects, action):
+        """The condition of a Post another action brings about (5.6); None where the planner does not decide it."""
+        try:
+            return self._condition(term, capability, subjects, action)
+        except _RunTime:
+            return None
+
+    def _owners(self) -> dict:
+        """Each element among the objects -> the AAS that holds it."""
+        holds = {sm["id"]: self._shell(env)["id"] for env in self.envs for sm in env.get("submodels", [])}
+        return {iri: holds[split_identity(iri)[0]] for iri in self.objects if "#" in iri and split_identity(iri)[0] in holds}
+
+    def _occupy_places(self, owners: dict):
+        """Whoever occupies a resource has its places (17.4): what an action does to a resource's OccupiedBy it does to its
+        places' too, where a condition asks for a place's."""
+        fluent, _ = self.fluents[OCCUPIED_BY]
+        for action in self.problem.actions:
+            for effect in list(action.effects):
+                if effect.fluent.fluent() != fluent:
+                    continue
+                of = effect.fluent.args[0]
+                if not of.is_object_exp():
+                    raise Refused(f"{action.name}: occupies a resource chosen at run time; whose places it has is not planned")
+                for iri, aas in owners.items():
+                    if self.iris.get(str(of.object())) == aas:
+                        action.add_effect(fluent(self.objects[iri], effect.fluent.args[1]), effect.value, effect.condition)
+
     def compile(self, capabilities: list, goal) -> Compiled:
         self._goal = goal
         disposition = self._rejected = _disposition(capabilities, goal)
@@ -674,9 +717,14 @@ class _Compiler:
             condition = self._condition(term, _GoalScope(goal), bound)
             self.problem.add_goal(condition)
         self._released()
-        unit = self._initial()
-        self._fold_static()
-        return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit,
+        owners = self._owners()
+        if self.places_occupied:
+            self._occupy_places(owners)
+        unit = self._initial(owners if self.places_occupied else {})
+        folded = self._fold_static()
+        actions = {name: replace(info, end_conditions=tuple(folded.get((name, c), c) for c in info.end_conditions))
+                   for name, info in actions.items()}
+        return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit, owners=owners,
                         product=self.product["assetAdministrationShells"][0]["id"],
                         named=frozenset(g.target for g in self._goal.subjects if isinstance(g, m.FixedSubject)))
 
@@ -684,23 +732,25 @@ class _Compiler:
         """Each ground precondition atom on a fluent no action changes, replaced by its initial value (static facts: what
         the plan assumes of a resource, its PackML state and mode, D64). It means the same; ENHSP (0.1.1) needs it: an
         action whose precondition has such an atom outside a disjunction it takes for never applicable, the atom true in
-        the initial state or not, and proves the problem unsolvable."""
+        the initial state or not, and proves the problem unsolvable. (action, precondition) -> what it became, where it changed."""
         problem = self.problem
         changed = {e.fluent.fluent() for a in problem.actions for e in a.effects}
         changed |= {e.fluent.fluent() for a in problem.actions for e in getattr(a, "conditional_effects", [])}
-        env = problem.environment
+        env, became = problem.environment, {}
         for action in problem.actions:
             kept = []
             for pre in action.preconditions:
                 found = {f: problem.initial_value(f) for f in env.free_vars_extractor.get(pre)
                          if f.fluent() not in changed and all(a.is_object_exp() for a in f.args)}
                 folded = env.simplifier.simplify(pre.substitute(found)) if found else pre
+                became[action.name, pre] = folded
                 if not folded.is_true():
                     kept.append(folded)
             if len(kept) != len(action.preconditions):
                 action.clear_preconditions()
                 for pre in kept:
                     action.add_precondition(pre)
+        return became
 
     def _released(self):
         """A unit's plan ends with every resource its task occupied released (D35: its claim lasts from Occupy to Release),
@@ -712,7 +762,8 @@ class _Compiler:
             if iri not in (NOTHING, UNIT_KEY, TASK_KEY) and self._env(iri) is not None:
                 self.problem.add_goal(self.up.Not(fluent(obj, self.task)))
 
-    def _initial(self):
+    def _initial(self, owners: dict):
+        """Set the problem's initial state; ``owners``: the places occupied as their resource is. The unit's values."""
         up = self.up
         set_ = self.problem.set_initial_value
         values = {}
@@ -725,6 +776,7 @@ class _Compiler:
             if k.subject == k.aas and k.initial is not None and k.kind in ("asserted", "observed") and k.property in self.fluents:
                 values[(k.aas, k.property)] = k.initial.value
         values.update(self.initial)
+        values.update({(iri, OCCUPIED_BY): values[aas, OCCUPIED_BY] for iri, aas in owners.items() if (aas, OCCUPIED_BY) in values})
         for prop, (fluent, kind) in self.fluents.items():
             if kind != "object":
                 continue
@@ -756,6 +808,41 @@ def _flat(terms):
             yield from _flat(term.terms)
         elif isinstance(term, m.Effect):
             yield term
+
+
+def _is_element(subject) -> bool:
+    """Whether a subject is an element of an AAS (a place), not an AAS, the unit or the task."""
+    from modplan.execution import model as m
+    if isinstance(subject, m.FixedSubject):
+        return "#" in subject.target
+    return isinstance(subject, m.RuntimeSubject) and not subject.stands_for.startswith(TYPE_AAS) and subject.stands_for != TASK_KIND
+
+
+def fluents(node, effects: bool):
+    """The fluents ``node`` (a term of the execution model, or several) names: those its effects change (``effects``), or those
+    it reads, in its conditions and its operands."""
+    from modplan.execution import model as m
+    if isinstance(node, (tuple, list)):
+        for part in node:
+            yield from fluents(part, effects)
+    elif isinstance(node, m.Fluent):
+        if not effects:
+            yield node
+    elif is_dataclass(node):
+        for f in fields(node):
+            value = getattr(node, f.name)
+            if isinstance(node, m.Effect) and f.name == "fluent":
+                if effects and value is not None:
+                    yield value
+            else:
+                yield from fluents(value, effects)
+
+
+def _brings_about(capability, post) -> bool:
+    """Whether the capability's own effects change something ``post`` is about: then it says what they have to have brought
+    about; else another action does, by this one's end (5.6)."""
+    changed = {(f.property, f.subject) for f in fluents((capability.start, capability.during, capability.end), True)}
+    return any((f.property, f.subject) in changed for f in fluents(post, False))
 
 
 class _RunTime(Exception):

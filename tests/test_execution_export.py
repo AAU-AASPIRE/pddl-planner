@@ -28,8 +28,9 @@ def exported(line):
 
 
 def _order(graph):
-    return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1], e.outcome and e.outcome.rsplit("/", 1)[-1])
-                  for e in graph.edges)
+    """Each edge: what it orders, and the outcome that guards it or, where the two may overlap, which ends it orders."""
+    return sorted((e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1],
+                   e.relation or (e.outcome and e.outcome.rsplit("/", 1)[-1]) or "") for e in graph.edges)
 
 
 def test_every_step_is_a_process_occupying_and_releasing_included(exported):
@@ -45,22 +46,95 @@ def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(expo
     """The shuttle is released once Unloading has taken the vial off it (plan D61: occupying the unloading station moves
     nothing). Filling's assumed outcome guards the edges after it. The shuttle keeps the vial until then and brings it to
     the unloading station's processing point, where Unloading's robot takes it. It lands for Filling, which needs it landed,
-    and levitates to move on (D81)."""
+    and levitates to move on (D81). A move's place must serve the task by its end (its Post, D82): it starts with the claim
+    of the station and ends no earlier."""
     result, _, _ = exported
     assert _order(result.graph) == [
         ("Filling", "Levitating", "InTolerance"),
         ("Filling", "Occupying_UnloadingModule", "InTolerance"),
         ("Filling", "Releasing_FillingModule", "InTolerance"),
-        ("Landing", "Filling", None),
-        ("Levitating", "MoveToPosition_2", None),
-        ("MoveToPosition", "Landing", None),
-        ("MoveToPosition_2", "Unloading", None),
-        ("Occupying_FillingModule", "Filling", None),
-        ("Occupying_PlanarShuttle1", "MoveToPosition", None),
-        ("Occupying_UnloadingModule", "Unloading", None),
-        ("Releasing_FillingModule", "Unloading", None),
-        ("Unloading", "Releasing_PlanarShuttle1", None),
-        ("Unloading", "Releasing_UnloadingModule", None)]
+        ("Landing", "Filling", ""),
+        ("Levitating", "MoveToPosition_2", ""),
+        ("MoveToPosition", "Landing", ""),
+        ("MoveToPosition_2", "Unloading", ""),
+        ("Occupying_FillingModule", "MoveToPosition", "EndToEnd"),
+        ("Occupying_FillingModule", "MoveToPosition", "StartToStart"),
+        ("Occupying_PlanarShuttle1", "MoveToPosition", ""),
+        ("Occupying_UnloadingModule", "MoveToPosition_2", "EndToEnd"),
+        ("Occupying_UnloadingModule", "MoveToPosition_2", "StartToStart"),
+        ("Releasing_FillingModule", "Unloading", ""),
+        ("Unloading", "Releasing_PlanarShuttle1", ""),
+        ("Unloading", "Releasing_UnloadingModule", "")]
+
+
+def _stating(line, name):
+    """The line whose shuttles' MoveToPosition states its place's claim in the condition set ``name`` (Pre or Post) or, with
+    None, not at all."""
+    import copy
+    line = copy.deepcopy(line)
+
+    def sets(element):
+        """Each collection under ``element`` that has a Post: a capability's relations."""
+        inside = element.get("value")
+        for child in inside if isinstance(inside, list) else []:
+            yield from sets(child)
+        if isinstance(inside, list) and any(e.get("idShort") == "Post" for e in inside):
+            yield inside
+
+    def moves(element):
+        inside = element.get("submodelElements") or element.get("value")
+        for child in inside if isinstance(inside, list) else []:
+            if child.get("idShort") == "MoveToPosition":
+                yield child
+            else:
+                yield from moves(child)
+    changed = 0
+    for found in (r for env in line for sm in env["submodels"] for move in moves(sm) for r in sets(move)):
+        post = next(e for e in found if e["idShort"] == "Post")
+        found.remove(post)
+        changed += 1
+        if name:
+            pre = next(e for e in found if e["idShort"] == "Pre")
+            pre["value"] += [{**term, "idShort": f"Term_{len(pre['value']) + i:02d}"} for i, term in enumerate(post["value"])]
+    assert changed
+    return line
+
+
+def test_what_a_move_needs_by_its_end_only_is_claimed_last(line):
+    """The move waits for the shuttle's claim before it starts and overlaps the station's (D82): with the station claimed
+    first, by chance of the plan, the shuttle's claim would keep the two apart."""
+    from modplan.execution import read
+    from pddl_planner.execution.export import held_briefly, solve_plan
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    from unified_planning.plans import SequentialPlan
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    compiled = compile_problem(read(merged(line)), line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
+    names = lambda plan: [compiled.actions[a.action.name].capability.path.split("/")[-1] for a in plan.actions]
+    actions = list(solve_plan(compiled).actions)
+    move = names(SequentialPlan(actions)).index("MoveToPosition")
+    assert names(SequentialPlan(actions[:move])) == ["Occupying", "Occupying"]
+    for first in (actions[:move], actions[:move][::-1]):
+        held = held_briefly(compiled, SequentialPlan([*first, *actions[move:]]))
+        claims = [str(a) for a in list(held.actions)[:move]]
+        assert "PlanarShuttle" in claims[0] and "FillingModule" in claims[1], claims
+
+
+@pytest.mark.parametrize("stated, claim", [("Pre", "MoveToPosition"), (None, "Filling")])
+def test_a_place_claimed_before_the_way_there_or_only_before_the_step_there(line, stated, claim):
+    """What carries the unit says when its place must be its task's (D82): before it sets off (a robot's arm over the
+    station), or not at all, and then only the step there needs the claim. Neither lets the two overlap."""
+    from modplan.execution import read
+    from pddl_planner.execution.export import export, solve_plan
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem
+    line = _stating(line, stated)
+    shuttle = by_id_short(line, "PlanarShuttle1")["assetAdministrationShells"][0]["id"]
+    batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
+    reading = read(merged(line))
+    compiled = compile_problem(reading, line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
+    graph = export(compiled, solve_plan(compiled), line, reading, by_id_short(line, "Vial2mLFillingSlice")).graph
+    assert {e.relation for e in graph.edges} == {None}
+    assert ("Occupying_FillingModule", claim, "") in _order(graph)
 
 
 def test_each_leaf_is_bound_with_its_subjects_and_resolved_inputs(exported):

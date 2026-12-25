@@ -53,7 +53,9 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     # where the shuttle drives it after Filling (12-15).
     (away,) = moves[1:]
     assert plan[away].bound[1] == f"{station}/submodels/Variables#Measurements.Coordinates.Process"
-    assert step[(module, "Filling")] < away < step[(station, "Occupying")]
+    # its place serves the task by then (the move's Post, D82): a plan of one step at a time claims it before the move
+    assert step[(module, "Filling")] < step[(station, "Occupying")] < away
+    assert step[(module, "Occupying")] < step[(shuttle, "MoveToPosition")]
 
 
 def test_what_it_relaxed_is_reported(slice_):
