@@ -23,7 +23,7 @@ Not yet: loops (groups, D54), and open bindings (the scheduler's, step 8).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Optional, Sequence
 
 from aas_model.constants import LAB
@@ -32,7 +32,6 @@ from .problem import OCCUPIED_BY, TASK_KEY, UNIT_KEY, Compiled, Refused, Step, f
 from .skill import parameters
 
 OCCUPYING, RELEASING = f"{LAB}Occupying", f"{LAB}Releasing"     # named after their resource too: one per resource
-LOCATION = f"{LAB}Location"                            # where a resource is: what changes it is a move
 START, END = 0, 1                                      # a step's two events: the order is kept between these (17.1)
 STRUCTURES = "ProcessStructures"                       # the Process AAS's submodel of graphs (D77)
 STRUCTURE = f"{STRUCTURES}/Main"                       # the one the planner writes: the paths in it start with this
@@ -84,8 +83,7 @@ def held_briefly(compiled: Compiled, plan):
 
     def touches(a, aas: Optional[str]) -> bool:
         """Whether ``a`` is a move from or to a place of ``aas`` (a parameter that is one of its elements)."""
-        info = compiled.actions.get(a.action.name)
-        if aas is None or info is None or not _moves(info.capability):
+        if aas is None or a.action.name not in compiled.actions or not _moves(step_of(compiled, a), compiled.owners):
             return False
         return any(compiled.objects.get(str(p.object()) if p.is_object_exp() else "", "").startswith(aas + "/")
                    for p in a.actual_parameters)
@@ -362,7 +360,7 @@ def _claims(steps: list[Step], order: set, owners: Optional[dict] = None) -> set
     for i, kind in enumerate(kinds):
         last = next((k for k in range(i - 1, -1, -1) if kinds[k] != RELEASING), None)
         if kind == RELEASING and last is not None:
-            order |= ({(e, (i, START)) for e, f in order if f == (last, START)} if _moves(steps[last].capability)
+            order |= ({(e, (i, START)) for e, f in order if f == (last, START)} if _moves(steps[last], owners)
                       else {_after(last, i)})
     return _closed(order)
 
@@ -555,9 +553,33 @@ def _closed(order: set) -> set:
     return closed
 
 
-def _moves(capability) -> bool:
-    """Whether the capability takes something from one place to another: it changes where a resource is."""
-    return any(f.property == LOCATION for f in fluents((capability.start, capability.end), True))
+def _moves(step: Step, owners: Optional[dict] = None) -> bool:
+    """Whether the step takes its resource from one place to another: after it a variable of the resource itself refers to
+    an element of another (a shuttle's Location, a station's processing point), whichever variable that is. ``owners``: an
+    element -> the AAS that holds it (the tool a changer has in is its own, and no place)."""
+    from modplan.execution import model as m
+    subjects = getattr(step.capability, "subjects", ())
+    own = {i: s.target for i, s in enumerate(subjects) if isinstance(s, m.FixedSubject) and "#" not in s.target}
+
+    def of_another(e) -> bool:
+        place = str(step.bound.get(e.operand.index, ""))
+        return "#" in place and (owners or {}).get(place) != own[e.fluent.subject.index]
+    return any(isinstance(e.operand, m.SubjectRef) and isinstance(e.fluent.subject, m.SubjectRef)
+               and e.fluent.subject.index in own and of_another(e)
+               for e in _effects((step.capability.start, step.capability.end)))
+
+
+def _effects(node):
+    """The effects in a term of the execution model, or in several, however they are combined."""
+    from modplan.execution import model as m
+    if isinstance(node, m.Effect):
+        yield node
+    elif isinstance(node, (tuple, list)):
+        for part in node:
+            yield from _effects(part)
+    elif is_dataclass(node):
+        for f in fields(node):
+            yield from _effects(getattr(node, f.name))
 
 
 def _touched(step: Step, terms, effects: bool, owners: dict) -> set:
