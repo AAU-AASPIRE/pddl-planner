@@ -9,7 +9,8 @@ one it was determinised to; a step a continuation was planned after (D58) ends w
 from, each run followed to the goal (D77 (2)). Not followed: an outcome no plan continues after (the goal held already, or it
 lies beyond the depth planned to). The replay refuses a process whose precondition does not hold when it may run, a unit
 stuck with processes waiting, and a graph that ends without the goal. Processes overlapping in time are taken one after the other: what the graph runs in parallel must not interfere
-in either order, which every order checks. An edge with a Relation (17.1): a process may start once the first of a StartToStart
+in either order, which every order checks. Of a process that touches no value anything beside it reads or writes, one order stands
+for all (``_alone``): they lead to the same state and refuse the same. An edge with a Relation (17.1): a process may start once the first of a StartToStart
 edge may, and is run, being one instant here, once the first of each EndToEnd edge into it has ended; what it needs from
 its start on (its preconditions but those of its Posts, ``ActionInfo.end_conditions``) has to hold as soon as it may start.
 
@@ -59,6 +60,10 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
             ends.setdefault(edge.second, []).append(edge.first)
         else:
             into.setdefault(edge.second, []).append(edge)
+    every = [way for by_outcome in ways.values() for possible in by_outcome.values() for way in possible]
+    world.watch([worlds[id(way.compiled)].touched(way.instance) for way in every])
+    alone = _alone(graph, {path: [worlds[id(way.compiled)].touched(way.instance) for possible in by_outcome.values() for way in possible]
+                           for path, by_outcome in ways.items()})
     seen, stack = set(), [(world.initial(), (), ())]
     while stack:
         state, status, ended = stack.pop()
@@ -89,7 +94,7 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
                                                         for way in runs for possible in ways[first].values() for other in possible
                                                         if other.compiled is way.compiled):
                     raise Refused(f"{path}: it changes what {first} needs, which may run at the same time, after {_run(ended)}")
-        for path in ready:
+        for path in next(([p] for p in ready if alone(p, status)), ready):
             for outcome, possible in ways[path].items():
                 reached = [after for way in possible
                            if (after := worlds[id(way.compiled)].apply(way.instance, state)) is not None]
@@ -100,6 +105,54 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
                     stack.append((after, tuple({**status, path: "done"}.items()),
                                   tuple({**ended, path: outcome}.items())))
     return len(seen)
+
+
+@dataclass(frozen=True)
+class Touched:
+    """What an action instance reads and writes: fluent -> the arguments (None: any, where they are not plain objects)."""
+    reads: dict
+    writes: dict
+
+    def meets(self, other: "Touched") -> bool:
+        """Whether one of them writes what the other reads or writes: their order may matter."""
+        return _share(self.writes, other.reads) or _share(self.writes, other.writes) or _share(self.reads, other.writes)
+
+
+def _share(one: dict, two: dict) -> bool:
+    return any(one[f] is None or two[f] is None or not one[f].isdisjoint(two[f]) for f in one.keys() & two.keys())
+
+
+def _alone(graph, touched: dict):
+    """Whether a ready process can be run before all others without leaving out an order that matters: it touches nothing that
+    a process still to run touches, but for those that come after it in the graph, and no edge of it has a Relation (it may
+    then overlap)."""
+    after: dict[str, set] = {path: set() for path in graph.processes}
+    for edge in graph.edges:
+        after.setdefault(edge.first, set()).add(edge.second)
+    related = {path for edge in graph.edges if edge.relation for path in (edge.first, edge.second)}
+    later: dict[str, set] = {}
+
+    def following(path) -> set:
+        if path not in later:
+            found, stack = set(), list(after[path])
+            while stack:
+                if (one := stack.pop()) not in found:
+                    found.add(one)
+                    stack += after[one]
+            later[path] = found
+        return later[path]
+    apart: dict[tuple, bool] = {}
+
+    def independent(one, two) -> bool:
+        if (one, two) not in apart:
+            apart[(one, two)] = apart[(two, one)] = not any(a.meets(b) for a in touched.get(one, ()) for b in touched.get(two, ()))
+        return apart[(one, two)]
+
+    def alone(path, status: dict) -> bool:
+        return path not in related and all(
+            other == path or status.get(other) in ("done", "skipped") or other in following(path) or independent(path, other)
+            for other in graph.processes)
+    return alone
 
 
 def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
@@ -137,13 +190,49 @@ class _Simulated:
         from unified_planning.engines.sequential_simulator import UPSequentialSimulator
         self.problem = compiled.problem
         self.compiled, self.simulator = compiled, UPSequentialSimulator(self.problem)
-        self.fluents = list(self.problem.initial_values)
+        self.watched: list = []
+        self._touched: dict[int, tuple] = {}
+
+    def watch(self, touched: list[Touched]) -> None:
+        """What tells two states apart: the values any of these actions writes; the others stay as they are."""
+        if any(arguments is None for t in touched for arguments in t.writes.values()):
+            self.watched = list(self.problem.initial_values)
+        else:
+            self.watched = list(dict.fromkeys(f(*arguments) for t in touched for f, several in t.writes.items() for arguments in several))
+
+    def touched(self, instance) -> Touched:
+        """What ``instance`` reads (its preconditions, its effects' conditions and values) and writes."""
+        if id(instance) in self._touched:
+            return self._touched[id(instance)][1]
+        given = dict(zip(instance.action.parameters, instance.actual_parameters))
+        free = self.problem.environment.free_vars_extractor
+        reads, writes = {}, {}
+
+        def note(into: dict, fluent) -> None:
+            plain = all(a.is_constant() or a.is_object_exp() for a in fluent.args)
+            if not plain or into.get(fluent.fluent(), ()) is None:
+                into[fluent.fluent()] = None
+            else:
+                into.setdefault(fluent.fluent(), set()).add(tuple(fluent.args))
+        effects = instance.action.effects
+        for expression in (*instance.action.preconditions, *(e.condition for e in effects), *(e.value for e in effects)):
+            for fluent in free.get(expression.substitute(given).simplify()):
+                note(reads, fluent)
+        for effect in effects:
+            fluent = effect.fluent.substitute(given).simplify()
+            note(writes, fluent)
+            for argument in fluent.args:
+                for nested in free.get(argument):
+                    note(reads, nested)
+        found = Touched(reads, writes)
+        self._touched[id(instance)] = (instance, found)     # the instance too: an id is its own only while it lives
+        return found
 
     def initial(self):
         return self.simulator.get_initial_state()
 
     def key(self, state):
-        return tuple(state.get_value(f) for f in self.fluents)
+        return tuple(state.get_value(f) for f in self.watched)
 
     def apply(self, instance, state):
         """The state after ``instance``; None where it does not apply."""
