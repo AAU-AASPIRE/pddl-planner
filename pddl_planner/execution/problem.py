@@ -416,6 +416,10 @@ class _Compiler:
             if operand.output or source is None:
                 raise _RunTime(f"{operand.variable}: what the call answers")
             return self._value(source.operand, capability, subjects, numeric=numeric)
+        if isinstance(operand, m.FormulaOperand):
+            for argument in operand.arguments:          # one the call answers: the whole is known only then
+                if isinstance(argument, m.Parameter) and argument.output:
+                    raise _RunTime(f"{argument.variable}: what the call answers")
         raise Refused(f"{capability.path}: {type(operand).__name__} operand")
 
     def _identity(self, path: str, aas: str) -> str:
