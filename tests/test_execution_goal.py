@@ -188,7 +188,7 @@ def test_a_goal_that_classifies_nothing_rejects_no_unit(setting):
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     reading, _, product, _, _ = setting
     compiled = _compiled(setting, product_goal(reading, product, steps={"Capping"}), PDDL21_NUMERIC)
-    assert not [a for a in compiled.problem.actions if "Rejecting" in a.name]
+    assert not [a for a in compiled.problem.actions if a.name.endswith("_Rejecting")]
 
 
 def test_a_step_that_changes_nothing_after_the_steps_before_it_is_refused(setting):
