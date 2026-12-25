@@ -23,7 +23,7 @@ Not yet: loops (groups, D54), and open bindings (the scheduler's, step 8).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Optional, Sequence
 
 from aas_model.constants import LAB
@@ -57,6 +57,45 @@ def solve_plan(compiled: Compiled, engine: str = "enhsp"):
     if result.status not in (Status.SOLVED_SATISFICING, Status.SOLVED_OPTIMALLY):
         raise ValueError(f"{engine}: no plan ({result.status.name})")
     return result.plan
+
+
+def solve_goal_by_goal(compiled: Compiled, engine: str = "enhsp"):
+    """A plan that reaches the goals one after another, each from where the plan so far leads, and keeps those reached before
+    it: for a goal of many resources that do not depend on each other, where a search over all of them at once tries their
+    steps in every order (seven resources to clear, reset and start: no plan in ten minutes). It may cost more than the
+    cheapest plan. ValueError where a goal is not reached from there; a plan for all at once may still exist."""
+    from unified_planning.model.walkers import StateEvaluator
+    from unified_planning.plans import ActionInstance, SequentialPlan
+    from unified_planning.shortcuts import SequentialSimulator
+    problem = compiled.problem
+    values, evaluator = list(problem.initial_values), StateEvaluator(problem)
+    goals = [part for goal in problem.goals for part in (goal.args if goal.is_and() else (goal,))]
+    actions = []
+    with SequentialSimulator(problem) as simulator:
+        state = simulator.get_initial_state()
+
+        def holds(goal) -> bool:
+            return evaluator.evaluate(goal, state).bool_constant_value()
+
+        kept = [goal for goal in goals if holds(goal)]
+        for goal in goals:
+            if goal in kept:
+                continue
+            if not holds(goal):
+                stage = problem.clone()
+                stage.clear_goals()
+                for each in (*kept, goal):
+                    stage.add_goal(each)
+                for fluent in values:
+                    stage.set_initial_value(fluent, state.get_value(fluent))
+                for a in solve_plan(replace(compiled, problem=stage), engine).actions:
+                    a = ActionInstance(problem.action(a.action.name), a.actual_parameters)
+                    state = simulator.apply(state, a)
+                    if state is None:
+                        raise ValueError(f"{engine}: {a} is not applicable in the plan so far")
+                    actions.append(a)
+            kept.append(goal)
+    return SequentialPlan(actions)
 
 
 def held_briefly(compiled: Compiled, plan):

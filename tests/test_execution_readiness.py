@@ -65,6 +65,20 @@ def test_aborted_ones_are_cleared_first_and_the_plan_exports_as_a_graph(line):
     assert sorted(r.only for r in exported.graph.roles.values()) == sorted([(table,), (shuttle,)])
 
 
+def test_goal_by_goal_every_resource_comes_up_and_none_is_left_or_stopped_again(line):
+    from pddl_planner.execution.export import solve_goal_by_goal
+    from unified_planning.shortcuts import SequentialSimulator
+    compiled, at_once, *_ = _planned(line, "PackMLAborted")
+    plan = solve_goal_by_goal(compiled)
+    assert sorted(_steps(plan)) == sorted(_steps(at_once))
+    with SequentialSimulator(compiled.problem) as simulator:
+        state = simulator.get_initial_state()
+        for action in plan.actions:
+            state = simulator.apply(state, action)
+            assert state is not None
+        assert simulator.is_goal(state)
+
+
 # What a free resource reports has to be as a plan assumes it starts (D81: a shuttle levitated), or the order's first move
 # would wait for ever.
 AAS = "https://smartproductionlab.aau.dk/aas/"
