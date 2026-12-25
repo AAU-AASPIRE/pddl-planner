@@ -83,7 +83,7 @@ class TemplatePortBindingTests(unittest.TestCase):
         # Args use distinctive multi-char identifiers so the optimizer's
         # signature replacement (greedy ``str.replace``) doesn't bleed
         # into other tokens like ``productat``.
-        param_sta1 = {"name": "p0", "aas_id": "aas:STA1", "aas_path": "Stations/STA1"}
+        param_sta1 = {"name": "p0", "aas_id": "aas:STA1", "aas_path": "Modules/STA1"}
         param_slot1 = {"name": "p1", "aas_id": "aas:SLOT1", "aas_path": "Slots/SLOT1"}
         param_slot2 = {"name": "p1", "aas_id": "aas:SLOT2", "aas_path": "Slots/SLOT2"}
 

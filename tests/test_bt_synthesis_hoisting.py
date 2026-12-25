@@ -186,8 +186,8 @@ class BTSynthesisHoistingTests(unittest.TestCase):
                 "action_refs": {
                     "dispense": {
                         "pddl_action_name": "dispense",
-                        "source_aas_id": "aas://station/dispense",
-                        "source_aas_name": "dispensingStation",
+                        "source_aas_id": "aas://module/dispense",
+                        "source_aas_name": "dispensingModule",
                         "action_aas_path": "AI-Planning/Domain/Actions/Dispense",
                         "transformation_aas_path": "AI-Planning/Domain/Actions/Dispense/Transformation",
                         "transformation": "{\"target\":$states.currentParameter}",
@@ -204,13 +204,13 @@ class BTSynthesisHoistingTests(unittest.TestCase):
                 "predicate_refs": {
                     "ready": {
                         "fluent_name": "ready",
-                        "source_aas_id": "aas://station/dispense",
-                        "source_aas_name": "dispensingStation",
+                        "source_aas_id": "aas://module/dispense",
+                        "source_aas_name": "dispensingModule",
                         "fluent_aas_path": "AI-Planning/Domain/Fluents/Ready",
                         "transformation_aas_path": "AI-Planning/Domain/Fluents/Ready/Transformation",
                         "source_bindings": [
                             {
-                                "aas_id": "aas://station/dispense",
+                                "aas_id": "aas://module/dispense",
                                 "fluent_aas_path": "AI-Planning/Domain/Fluents/Ready",
                                 "transformation_aas_path": "AI-Planning/Domain/Fluents/Ready/Transformation",
                             },
@@ -251,7 +251,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
         self.assertIn("fluent_ref=\"ready\"", xml)
         self.assertIn("fluent_args=\"[&quot;aas://product/1&quot;]\"", xml)
         # action_ref is a URL string
-        self.assertIn("action_ref=\"aas://station/dispense/Skills/Dispense\"", xml)
+        self.assertIn("action_ref=\"aas://module/dispense/Skills/Dispense\"", xml)
         self.assertIn("action_args=\"[&quot;aas://product/1&quot;]\"", xml)
         # These old-format artifacts should NOT appear
         self.assertNotIn("ActionLink_", xml)
@@ -272,7 +272,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             "fluent_args": '["aas://product/1","aas://shuttle/0"]',
         }
         action_ref = {
-            "_action_ref": "aas://station/dispense",
+            "_action_ref": "aas://module/dispense",
             "_skill_name": "Dispense",
             "_action_args_json": '["aas://product/1","aas://shuttle/0"]',
         }
@@ -284,14 +284,14 @@ class BTSynthesisHoistingTests(unittest.TestCase):
         xml = bt_to_xml(bt)
         self.assertIn("fluent_ref=\"https://w3id.org/2026/apex/Ready\"", xml)
         self.assertIn("fluent_args=\"[&quot;aas://product/1&quot;,&quot;aas://shuttle/0&quot;]\"", xml)
-        self.assertIn("action_ref=\"aas://station/dispense/Skills/Dispense\"", xml)
+        self.assertIn("action_ref=\"aas://module/dispense/Skills/Dispense\"", xml)
         self.assertIn("action_args=\"[&quot;aas://product/1&quot;,&quot;aas://shuttle/0&quot;]\"", xml)
         self.assertNotIn("Param_", xml)
         policy = [
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "step_ready(order_product, step_1_loading)",
                 },
@@ -300,7 +300,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_4_inspection))",
                 },
@@ -309,7 +309,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_3_stoppering))",
                 },
@@ -335,7 +335,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
                     "fluent_args": '["aas://product/1"]',
                 }),
                 ActionNode("dispense product_1", execution_ref={
-                    "_action_ref": "aas://station/dispense",
+                    "_action_ref": "aas://module/dispense",
                     "_skill_name": "Dispense",
                     "_action_args_json": '["aas://product/1"]',
                 }),
@@ -347,7 +347,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
         xml = bt_to_xml(bt)
         self.assertIn('BehaviorTree ID="TemplAction"', xml)
         self.assertIn('fluent_ref="https://w3id.org/2026/apex/Ready"', xml)
-        self.assertIn('action_ref="aas://station/dispense/Skills/Dispense"', xml)
+        self.assertIn('action_ref="aas://module/dispense/Skills/Dispense"', xml)
         self.assertNotIn('<SubTree ID="MainTree" editable="true">', xml)
 
     def test_reactive_fallback_names_are_compact(self):
@@ -355,7 +355,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "step_ready(order_product, step_1_loading)",
                 },
@@ -364,7 +364,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_4_inspection))",
                 },
@@ -373,7 +373,7 @@ class BTSynthesisHoistingTests(unittest.TestCase):
             _FakeRule(
                 {
                     "not(step_done(order_product, step_5_unloading))",
-                    "not(occupied(unloadingstation, mim8))",
+                    "not(occupied(unloadingmodule, mim8))",
                     "free(planarshuttle3)",
                     "not(step_done(order_product, step_3_stoppering))",
                 },

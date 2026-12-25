@@ -31,9 +31,9 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     plan = solve(compiled)
     moves = [i for i, s in enumerate(plan) if s.capability.path.endswith("/MoveToPosition")]
     step = {(s.bound[0], s.capability.path.split("/")[-1]): i for i, s in enumerate(plan) if i not in moves[1:]}
-    station = next(s.bound[0] for s in plan if s.capability.path.endswith("/Unloading"))
+    unloader = next(s.bound[0] for s in plan if s.capability.path.endswith("/Unloading"))
     assert set(step) == {(shuttle, "Occupying"), (shuttle, "MoveToPosition"), (module, "Occupying"), (module, "Filling"),
-                         (module, "Releasing"), (station, "Occupying"), (station, "Unloading"), (station, "Releasing"),
+                         (module, "Releasing"), (unloader, "Occupying"), (unloader, "Unloading"), (unloader, "Releasing"),
                          (shuttle, "Releasing"), (shuttle, "Landing"), (shuttle, "Levitating")}
     assert step[(shuttle, "MoveToPosition")] < step[(shuttle, "Landing")] < step[(module, "Filling")] < step[(shuttle, "Levitating")]
     served, move, occupy, fill = (plan[step[k]] for k in ((shuttle, "Occupying"), (shuttle, "MoveToPosition"),
@@ -45,16 +45,16 @@ def test_the_shuttle_brings_the_unit_and_the_module_fills_it(slice_):
     assert fill.outcome.id == "InTolerance"
     assert step[(shuttle, "Occupying")] < step[(shuttle, "MoveToPosition")] < step[(module, "Filling")]
     # A unit's plan ends with what it occupied released, though the product's goal does not ask for it (D35): the
-    # unloading station takes the unit out of the line, so the shuttle, which no longer holds it, can be let go (D45).
-    assert step[(module, "Filling")] < step[(station, "Occupying")] < step[(station, "Unloading")] \
-        < step[(station, "Releasing")]
-    assert step[(station, "Occupying")] < step[(shuttle, "Releasing")]
-    # The vial stays on the shuttle until the unloading station's robot takes it, at the station's processing point,
+    # unloading module takes the unit out of the line, so the shuttle, which no longer holds it, can be let go (D45).
+    assert step[(module, "Filling")] < step[(unloader, "Occupying")] < step[(unloader, "Unloading")] \
+        < step[(unloader, "Releasing")]
+    assert step[(unloader, "Occupying")] < step[(shuttle, "Releasing")]
+    # The vial stays on the shuttle until the unloading module's robot takes it, at the module's processing point,
     # where the shuttle drives it after Filling (12-15).
     (away,) = moves[1:]
-    assert plan[away].bound[1] == f"{station}/submodels/Variables#Measurements.Coordinates.Process"
+    assert plan[away].bound[1] == f"{unloader}/submodels/Variables#Measurements.Coordinates.Process"
     # its place serves the task by then (the move's Post, D82): a plan of one step at a time claims it before the move
-    assert step[(module, "Filling")] < step[(station, "Occupying")] < away
+    assert step[(module, "Filling")] < step[(unloader, "Occupying")] < away
     assert step[(module, "Occupying")] < step[(shuttle, "MoveToPosition")]
 
 

@@ -7,8 +7,8 @@ InTolerance``, ``Stoppered``, ...); the reader reads it as a capability's (``rea
 earlier one (partial, then full stoppering): the goal is the state the Posts reach, not their conjunction.
 
 With ``delivered`` (plan D57) "finished" also says the unit left the line: (the Posts and delivered, which only the
-unloading station's Unloading into one of its delivery nests makes true) or rejected (which only Rejecting, into a rejection
-nest, does). No order names a nest: the stations own theirs, and a unit starts in the supply nest that holds the material
+unloading module's Unloading into one of its delivery nests makes true) or rejected (which only Rejecting, into a rejection
+nest, does). No order names a nest: the modules own theirs, and a unit starts in the supply nest that holds the material
 the product's bill of material names (``supply_nest(reading, product)``).
 
     goal = product_goal(reading, product)                       # the whole Bill of Process
@@ -58,7 +58,7 @@ def supply_nests(reading) -> dict[str, Optional[str]]:
 
 def supply_nest(reading, product: dict) -> str:
     """The supply nest a unit of ``product`` starts in: the one that holds a material the product's bill of material names
-    (plan D57: the station owns its nests, the order names none). Refused where no supply nest holds one, or more than
+    (plan D57: the module owns its nests, the order names none). Refused where no supply nest holds one, or more than
     one does (which one is then the scheduler's, not yet chosen)."""
     named = materials(product)
     fitting = sorted(n for n, m in supply_nests(reading).items() if m in named)

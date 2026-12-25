@@ -43,11 +43,11 @@ def test_every_step_is_a_process_occupying_and_releasing_included(exported):
 
 
 def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(exported):
-    """The shuttle is released once Unloading has taken the vial off it (plan D61: occupying the unloading station moves
+    """The shuttle is released once Unloading has taken the vial off it (plan D61: occupying the unloading module moves
     nothing). Filling's assumed outcome guards the edges after it. The shuttle keeps the vial until then and brings it to
-    the unloading station's processing point, where Unloading's robot takes it. It lands for Filling, which needs it landed,
+    the unloading module's processing point, where Unloading's robot takes it. It lands for Filling, which needs it landed,
     and levitates to move on (D81). A move's place must serve the task by its end (its Post, D82): it starts with the claim
-    of the station and ends no earlier."""
+    of the module and ends no earlier."""
     result, _, _ = exported
     assert _order(result.graph) == [
         ("Filling", "Levitating", "InTolerance"),
@@ -101,7 +101,7 @@ def _stating(line, name):
 
 
 def test_what_a_move_needs_by_its_end_only_is_claimed_last(line):
-    """The move waits for the shuttle's claim before it starts and overlaps the station's (D82): with the station claimed
+    """The move waits for the shuttle's claim before it starts and overlaps the module's (D82): with the module claimed
     first, by chance of the plan, the shuttle's claim would keep the two apart."""
     from modplan.execution import read
     from pddl_planner.execution.export import held_briefly, solve_plan
@@ -123,7 +123,7 @@ def test_what_a_move_needs_by_its_end_only_is_claimed_last(line):
 @pytest.mark.parametrize("stated, claim", [("Pre", "MoveToPosition"), (None, "Filling")])
 def test_a_place_claimed_before_the_way_there_or_only_before_the_step_there(line, stated, claim):
     """What carries the unit says when its place must be its task's (D82): before it sets off (a robot's arm over the
-    station), or not at all, and then only the step there needs the claim. Neither lets the two overlap."""
+    module), or not at all, and then only the step there needs the claim. Neither lets the two overlap."""
     from modplan.execution import read
     from pddl_planner.execution.export import export, solve_plan
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem

@@ -24,7 +24,7 @@ class ProcessAASBundleTests(unittest.TestCase):
             SimpleNamespace(
                 name="Filling",
                 semantic_id="https://example/Capability/Filling",
-                resources={"dispensingStation": "https://example/aas/dispensing"},
+                resources={"dispensingModule": "https://example/aas/dispensing"},
             )
         ]
         order_info = {"BatchInformation": {"ProductName": "TestOrder"}}

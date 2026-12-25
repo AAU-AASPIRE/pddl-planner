@@ -156,7 +156,7 @@ class WalkEffectTermTests(unittest.TestCase):
         term = {
             "kind": "atom",
             "fluent": "Free",
-            "params": [{"kind": "object", "name": "station_1"}],
+            "params": [{"kind": "object", "name": "module_1"}],
         }
         out: list = []
         _walk_effect_term(term, self.fluent_lookup, out, polarity=True)
@@ -402,7 +402,7 @@ class ResolveActionExecutionRefEffectsTests(unittest.TestCase):
         metadata = {
             "action_refs": {
                 "act1": {
-                    "source_aas_id": "aas://station/loader",
+                    "source_aas_id": "aas://module/loader",
                     "skill_name": "Loading",
                     "parameter_bindings": [
                         {"name": "resource", "type": "Resource",
@@ -415,7 +415,7 @@ class ResolveActionExecutionRefEffectsTests(unittest.TestCase):
         }
         out = resolve_action_execution_ref(metadata, "act1", [])
         self.assertIsNotNone(out)
-        self.assertEqual(out["_action_ref"], "aas://station/loader")
+        self.assertEqual(out["_action_ref"], "aas://module/loader")
         self.assertEqual(out["_skill_name"], "Loading")
         self.assertIn("_action_args_json", out)
 

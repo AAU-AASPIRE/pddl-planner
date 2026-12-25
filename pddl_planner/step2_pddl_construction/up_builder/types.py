@@ -166,7 +166,7 @@ def infer_type_parent_map(
         # Reject back-edges against the loaded ontology: if parent_t is already
         # a transitive descendant of child_t in known_parents, registering
         # child_t → parent_t would create a cycle (e.g. an AAS author typing
-        # a station argument as Resource where the predicate expects CPPM
+        # a module argument as Resource where the predicate expects CPPM
         # would otherwise infer Resource → CPPM, contradicting CPPM → Resource).
         if _is_ancestor(child_t, parent_t):
             warnings.append(

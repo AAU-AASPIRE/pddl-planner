@@ -1,7 +1,7 @@
 """A capability's ``Skill`` node of the behaviour tree, as bt-controller runs it (its docs/ARCHITECTURE.md, "Nodes"): the
 capability by its ModelReference, its subjects in the order of its SubjectSet, the hash of the SkillInvocation the planner checked, and
 the inputs the plan gives (D40, 4.13 step 4c): what the planner resolved of the SkillInvocation and the tree cannot evaluate (Filling's
-InsertPosition, the axis's origin less the mount of the shuttle holding the unit, less the unit's rim, plus the station's
+InsertPosition, the axis's origin less the mount of the shuttle holding the unit, less the unit's rim, plus the module's
 insert depth), sent in place of their operands.
 
     node = skill(module_env, "CapabilityDescription/OfferedCapabilities/Filling", subjects, envs, bound)

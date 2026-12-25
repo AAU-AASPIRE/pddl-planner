@@ -1,6 +1,6 @@
 """The roles experiment of D47 (execution plan 4.14 step 6c): the slice planned on roles instead of instances, with no
 snapshot of the store. The line's instances are copied and renamed to roles (the shuttle the unit is admitted on, a spare
-shuttle, the filling module, the unloading station), since the type AASs cannot be planned on yet (no filling-module
+shuttle, the filling module, the unloading module), since the type AASs cannot be planned on yet (no filling-module
 type offers Filling). What it shows: the same plan as on instances, the spare role unused, occupancy spans that overlap
 at the hand-overs, and a role named as a subject outside its own span, so a role is one object with spans, not a span."""
 from __future__ import annotations
@@ -70,9 +70,9 @@ def test_occupancy_spans_overlap_at_the_hand_overs(planned):
     assert set(found) == {"ShuttleA", "FillingModule", "UnloadingModule"}
     occupy = {r: steps[a] for r, (a, _) in found.items()}
     release = {r: b for r, (_, b) in found.items()}
-    # the station is occupied (and takes the vial) before the shuttle is released: the two spans overlap
-    station = found["UnloadingModule"][0]
-    assert (station, release["ShuttleA"]) in before and occupy["ShuttleA"] is not None
+    # the module is occupied (and takes the vial) before the shuttle is released: the two spans overlap
+    module = found["UnloadingModule"][0]
+    assert (module, release["ShuttleA"]) in before and occupy["ShuttleA"] is not None
 
 
 def test_a_role_is_named_as_a_subject_outside_its_own_span(planned):

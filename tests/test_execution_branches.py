@@ -39,8 +39,8 @@ def test_the_cheapest_problem_costs_each_action_its_nominal_duration(slice_probl
     assert compiled.problem.quality_metrics == []                       # the compiled problem is left as it was
 
 
-def test_a_station_is_occupied_right_before_the_move_in_and_released_right_after_the_move_out(slice_problem):
-    """Since 18 Dec: no two shuttles head for one point, so a station is held until the unit has left its place."""
+def test_a_module_is_occupied_right_before_the_move_in_and_released_right_after_the_move_out(slice_problem):
+    """Since 18 Dec: no two shuttles head for one point, so a module is held until the unit has left its place."""
     from pddl_planner.execution.export import held_briefly, solve_plan
     from pddl_planner.execution.problem import cheapest
     compiled = slice_problem[0]({})
@@ -92,7 +92,7 @@ def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
 def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):
     """Amended 21 Dec: an Occupying no earlier than the step before it may start, so it runs while the unit's current
     operation does (Capping's claim while the shuttle levitates from Stoppering, D81), still before the move into its place; a Releasing nothing is
-    ordered after runs beside the guarded step (the loading station released while the vial fills)."""
+    ordered after runs beside the guarded step (the loading module released while the vial fills)."""
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
     result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
@@ -117,10 +117,10 @@ def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_
     assert not reaches("Capping", "Occupying_InspectionModule") and not reaches("Occupying_InspectionModule", "Capping")
     assert reaches("Occupying_CappingModule", "MoveToPosition_4")
     assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")
-    # a station is released beside the move out of it, once the next one is claimed (D68), not after it
+    # a module is released beside the move out of it, once the next one is claimed (D68), not after it
     before = {b: {a for a, y in edges if y == b} for _, b in edges}
     moves = {a: b for a, b in edges if a.startswith("Occupying_") and b.startswith("MoveToPosition")}
-    for station, following in (("Loading", "Filling"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
-        release, claim = f"Releasing_{station}Module", f"Occupying_{following}Module"
+    for module, following in (("Loading", "Filling"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
+        release, claim = f"Releasing_{module}Module", f"Occupying_{following}Module"
         assert claim in before[release] and before[release] == before[moves[claim]]
         assert not reaches(moves[claim], release)

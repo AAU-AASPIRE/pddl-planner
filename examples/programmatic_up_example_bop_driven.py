@@ -32,9 +32,9 @@ HGH_FULL_BOP = [
 
 RESOURCE_CATALOG = {
     "loading": [("loader1", "Loader")],
-    "dispensing": [("dispenser1", "ProcessStation")],
-    "stoppering": [("stopperer1", "ProcessStation")],
-    "quality_ctrl": [("camera1", "ProcessStation")],
+    "dispensing": [("dispenser1", "ProcessModule")],
+    "stoppering": [("stopperer1", "ProcessModule")],
+    "quality_ctrl": [("camera1", "ProcessModule")],
     "unloading": [("unloader1", "Unloader")],
 }
 
@@ -64,30 +64,30 @@ def build_problem(bop, *, problem_suffix: str = "full"):
 
     product_type = UserType("Product")
     resource_type = UserType("Resource")
-    station_type = UserType("Station", father=resource_type)
-    loader_type = UserType("Loader", father=station_type)
-    unloader_type = UserType("Unloader", father=station_type)
-    process_station_type = UserType("ProcessStation", father=station_type)
+    module_type = UserType("Module", father=resource_type)
+    loader_type = UserType("Loader", father=module_type)
+    unloader_type = UserType("Unloader", father=module_type)
+    process_module_type = UserType("ProcessModule", father=module_type)
     shuttle_type = UserType("Shuttle", father=resource_type)
     step_type = UserType("Step")
 
     occupied = problem.add_fluent("occupied", BoolType(), resource=resource_type, product=product_type)
     operational = problem.add_fluent("operational", BoolType(), resource=resource_type)
     on = problem.add_fluent("on", BoolType(), shuttle=shuttle_type, product=product_type)
-    at = problem.add_fluent("at", BoolType(), shuttle=shuttle_type, station=station_type)
-    product_at = problem.add_fluent("product_at", BoolType(), product=product_type, station=station_type)
+    at = problem.add_fluent("at", BoolType(), shuttle=shuttle_type, module=module_type)
+    product_at = problem.add_fluent("product_at", BoolType(), product=product_type, module=module_type)
     step_ready = problem.add_fluent("step_ready", BoolType(), product=product_type, step=step_type)
     step_done = problem.add_fluent("step_done", BoolType(), product=product_type, step=step_type)
     finished = problem.add_fluent("finished", BoolType(), product=product_type)
 
     product = problem.add_object("p0", product_type)
     shuttle = problem.add_object("shuttle0", shuttle_type)
-    parking = problem.add_object("parking0", station_type)
+    parking = problem.add_object("parking0", module_type)
 
     type_lookup = {
         "Loader": loader_type,
         "Unloader": unloader_type,
-        "ProcessStation": process_station_type,
+        "ProcessModule": process_module_type,
     }
     resource_objects = {}
     for entries in RESOURCE_CATALOG.values():
@@ -109,26 +109,26 @@ def build_problem(bop, *, problem_suffix: str = "full"):
     occupy_transport.add_effect(occupied(occupy_transport_shuttle, occupy_transport_product), True)
     problem.add_action(occupy_transport)
 
-    occupy_station = InstantaneousAction(
-        "occupy_station",
-        station=station_type,
+    occupy_module = InstantaneousAction(
+        "occupy_module",
+        module=module_type,
         product=product_type,
         shuttle=shuttle_type,
     )
-    occupy_station_station = occupy_station.parameter("station")
-    occupy_station_product = occupy_station.parameter("product")
-    occupy_station_shuttle = occupy_station.parameter("shuttle")
-    occupy_station.add_precondition(operational(occupy_station_station))
-    occupy_station.add_precondition(Not(occupied(occupy_station_station, occupy_station_product)))
-    occupy_station.add_precondition(occupied(occupy_station_shuttle, occupy_station_product))
-    occupy_station.add_effect(occupied(occupy_station_station, occupy_station_product), True)
-    problem.add_action(occupy_station)
+    occupy_module_module = occupy_module.parameter("module")
+    occupy_module_product = occupy_module.parameter("product")
+    occupy_module_shuttle = occupy_module.parameter("shuttle")
+    occupy_module.add_precondition(operational(occupy_module_module))
+    occupy_module.add_precondition(Not(occupied(occupy_module_module, occupy_module_product)))
+    occupy_module.add_precondition(occupied(occupy_module_shuttle, occupy_module_product))
+    occupy_module.add_effect(occupied(occupy_module_module, occupy_module_product), True)
+    problem.add_action(occupy_module)
 
     move = InstantaneousAction(
         "move",
         shuttle=shuttle_type,
-        source=station_type,
-        target=station_type,
+        source=module_type,
+        target=module_type,
         product=product_type,
     )
     move_shuttle = move.parameter("shuttle")
@@ -187,20 +187,20 @@ def build_problem(bop, *, problem_suffix: str = "full"):
             success_effects.append((step_ready(product, next_step), True))
 
         for resource_name, _ in RESOURCE_CATALOG[capability]:
-            station = resource_objects[resource_name]
+            module = resource_objects[resource_name]
             action_name = f"process_{resource_name}_{_slug(step_name)}"
             process = InstantaneousAction(action_name, product=product_type)
             process_product = process.parameter("product")
             process.add_precondition(step_ready(process_product, step_object))
             process.add_precondition(Not(step_done(process_product, step_object)))
-            process.add_precondition(product_at(process_product, station))
-            process.add_precondition(occupied(station, process_product))
-            process.add_precondition(operational(station))
+            process.add_precondition(product_at(process_product, module))
+            process.add_precondition(occupied(module, process_product))
+            process.add_precondition(operational(module))
             process.add_oneof_effect(
                 [
                     success_effects,
-                    [(operational(station), False)],
-                    [*success_effects, (operational(station), False)],
+                    [(operational(module), False)],
+                    [*success_effects, (operational(module), False)],
                 ],
                 labels=("done", "broken", "done_broken"),
             )
@@ -242,9 +242,9 @@ def build_problem(bop, *, problem_suffix: str = "full"):
     problem.set_initial_value(product_at(product, resource_objects["loader1"]), True)
     problem.set_initial_value(finished(product), False)
 
-    for station in [parking, *resource_objects.values()]:
-        problem.set_initial_value(at(shuttle, station), station == parking)
-        problem.set_initial_value(product_at(product, station), station == resource_objects["loader1"])
+    for module in [parking, *resource_objects.values()]:
+        problem.set_initial_value(at(shuttle, module), module == parking)
+        problem.set_initial_value(product_at(product, module), module == resource_objects["loader1"])
 
     for resource in [shuttle, *resource_objects.values()]:
         problem.set_initial_value(occupied(resource, product), False)

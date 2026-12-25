@@ -6,7 +6,7 @@ Strategy:
 - Parses the turtle CONSTRUCT output with rdflib to extract argument bindings.
 - Maps KG instance IRIs → PDDL object names via apex:aasIdShort on the AAS node.
 - Returns init terms that AUGMENT the AAS-derived init: KG-computed predicates
-  REPLACE matching AAS init terms; uncovered predicates (StationAt, Free, On,
+  REPLACE matching AAS init terms; uncovered predicates (ModuleAt, Free, On,
   etc.) are kept from the AAS init as-is.
 
 Usage (called from context.py):

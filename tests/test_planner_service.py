@@ -96,7 +96,7 @@ class PlannerServiceTests(unittest.TestCase):
                 {
                     "Name": "Filling",
                     "SemanticId": "https://example/Capability/Filling",
-                    "Resources": {"dispensingStation": "https://example/aas/dispensing"},
+                    "Resources": {"dispensingModule": "https://example/aas/dispensing"},
                 }
             ],
         )
@@ -257,7 +257,7 @@ class PlannerServiceTests(unittest.TestCase):
             SimpleNamespace(
                 name="Filling",
                 semantic_id="https://example/Capability/Filling",
-                resources={"dispensingStation": "https://example/aas/dispensing"},
+                resources={"dispensingModule": "https://example/aas/dispensing"},
             )
         ]
         policy_result = SimpleNamespace(policy=["if ... then ..."])

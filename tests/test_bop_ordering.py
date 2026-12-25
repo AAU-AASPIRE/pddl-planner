@@ -42,7 +42,7 @@ class BoPOrderingTests(unittest.TestCase):
         merged = {
             "fluents": [
                 {
-                    "key": "station_ready",
+                    "key": "module_ready",
                     "semantic_id": "",
                     "param_types": ["Entity"],
                     "transformation": None,
@@ -57,7 +57,7 @@ class BoPOrderingTests(unittest.TestCase):
                     "skill_target": "http://www.w3id.org/aau-ra/cssx#DispensingSkill",
                     "parameters": [self._product_parameter()],
                     "preconditions": [],
-                    "effects": [{"kind": "atom", "fluent": "station_ready", "params": [{"kind": "object", "name": "stationA"}]}],
+                    "effects": [{"kind": "atom", "fluent": "module_ready", "params": [{"kind": "object", "name": "moduleA"}]}],
                     "action_kind": "Action",
                     "sources": [("aas-1", "resourceA")],
                 },
@@ -91,11 +91,11 @@ class BoPOrderingTests(unittest.TestCase):
                     "source_aas_name": "order",
                 },
                 {
-                    "name": "stationA",
+                    "name": "moduleA",
                     "reference": "",
-                    "declared_type": "Station",
-                    "source_aas_id": "station",
-                    "source_aas_name": "station",
+                    "declared_type": "Module",
+                    "source_aas_id": "module",
+                    "source_aas_name": "module",
                 },
             ],
             "init_terms": [],
@@ -292,7 +292,7 @@ class BoPOrderingTests(unittest.TestCase):
         self.assertIn("Inspection", action_keys)
         self.assertTrue(any(key.startswith("Anything__") for key in action_keys))
 
-    def test_compile_bop_ordering_step_gates_station_occupy_actions(self):
+    def test_compile_bop_ordering_step_gates_module_occupy_actions(self):
         merged = {
             "fluents": [],
             "actions": [
@@ -407,7 +407,7 @@ class BoPOrderingTests(unittest.TestCase):
                     "preconditions": [],
                     "effects": action_effects,
                     "action_kind": "Action",
-                    "sources": [("step", "stationAAS")],
+                    "sources": [("step", "moduleAAS")],
                 },
             ],
             "objects": [

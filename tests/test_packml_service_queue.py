@@ -57,7 +57,7 @@ class PackMLServiceQueueTests(unittest.TestCase):
     def test_service_mode_queues_next_uuid_and_runs_it_after_completion(self):
         proxy = _DummyProxy()
         machine = PackMLStateMachine(
-            base_topic="test/station",
+            base_topic="test/module",
             client=proxy,
             properties=None,
             resource=None,  # never registered
@@ -100,7 +100,7 @@ class PackMLServiceQueueTests(unittest.TestCase):
     def test_service_mode_duplicate_uuid_is_reported_running_not_failed(self):
         proxy = _DummyProxy()
         machine = PackMLStateMachine(
-            base_topic="test/station",
+            base_topic="test/module",
             client=proxy,
             properties=None,
             resource=None,  # never registered

@@ -41,7 +41,7 @@ def test_an_outcome_no_order_is_guarded_by_counts_as_a_run():
 
 
 def test_releases_in_a_row_follow_the_step_before_them_whatever_order_the_plan_ran_them_in():
-    """Else a branch that released the station first and one that released the shuttle first would share neither."""
+    """Else a branch that released the module first and one that released the shuttle first would share neither."""
     from modplan.execution.model import Effect, FixedSubject, Fluent, SubjectRef
     from pddl_planner.execution.export import END, RELEASING, START, _claims
     moved = (Effect("End/Term_00", Fluent("End/Term_00/Term_00", "urn:standsAt", SubjectRef(0)), "assign", SubjectRef(1)),)

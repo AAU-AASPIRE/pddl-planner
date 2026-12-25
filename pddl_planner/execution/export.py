@@ -63,9 +63,9 @@ def held_briefly(compiled: Compiled, plan):
     """The plan with every resource held as briefly as the plan allows (D58): each Releasing moved back to right after
     the last step that needs the resource, each Occupying forward to right before the first. A cheapest plan leaves them
     anywhere (a release costs as much at the end), but the graph orders every step before or after a guarded one as the
-    plan ran it, so a late release would hold a station past the unit's later steps, and the scheduler with it. A step
+    plan ran it, so a late release would hold a module past the unit's later steps, and the scheduler with it. A step
     is moved by swapping it with its neighbour while the plan stays valid (a release never passes a step whose
-    precondition is the occupancy), each move kept only if the whole plan still reaches the goal. A station's place is
+    precondition is the occupancy), each move kept only if the whole plan still reaches the goal. A module's place is
     its own while it is held (17 Dec, three shuttles on the table): an Occupying stays before the move into one of the
     resource's places, a Releasing after the move out of it, so no two shuttles head for one point."""
     from unified_planning.plans import SequentialPlan
@@ -370,7 +370,7 @@ def _guarded(steps: list[Step], order: set) -> set:
     after it, and a node runs when one edge into it holds (17.2), so a step beside it with a step after it could lead
     past the guard: a step the plan ran after the guarded step is ordered after it; one the plan ran before it is ordered
     before it, unless nothing is ordered after it (amended 21 Dec): then it runs beside the guarded step and leads
-    nowhere (a station released while the next one fills). The replay checks that it interferes with no order."""
+    nowhere (a module released while the next one fills). The replay checks that it interferes with no order."""
     order = set(order)
     for g in (i for i, step in enumerate(steps) if step.outcome is not None):
         for p in range(len(steps)):
@@ -555,7 +555,7 @@ def _closed(order: set) -> set:
 
 def _moves(step: Step, owners: Optional[dict] = None) -> bool:
     """Whether the step takes its resource from one place to another: after it a variable of the resource itself refers to
-    an element of another (a shuttle's Location, a station's processing point), whichever variable that is. ``owners``: an
+    an element of another (a shuttle's Location, a module's processing point), whichever variable that is. ``owners``: an
     element -> the AAS that holds it (the tool a changer has in is its own, and no place)."""
     from modplan.execution import model as m
     subjects = getattr(step.capability, "subjects", ())

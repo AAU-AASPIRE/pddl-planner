@@ -114,7 +114,7 @@ def test_a_post_term_that_is_no_relation_is_refused(setting):
 # ── Steps as actions (plan D49 (2)) ──────────────────────────────────────────
 
 def _stoppering(setting):
-    """A stand-in Stoppering at the unloading station (a test's: the line has no stoppering model yet): the unit held there
+    """A stand-in Stoppering at the unloading module (a test's: the line has no stoppering model yet): the unit held there
     becomes stoppered."""
     import dataclasses
     from modplan.execution import model as m
@@ -162,7 +162,7 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
 
 
 def test_rejecting_takes_only_a_unit_classified_otherwise_than_the_goal_asks(setting):
-    """The station's Rejecting states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
+    """The module's Rejecting states only physics; the product's goal says which unit it takes (D49 (4)): FillResult at a value
     other than InTolerance, of those the line can leave it with."""
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     for compiled in (_compiled(setting, None, PDDL21_NUMERIC), _with_steps(setting, {"Filling"}, PDDL21_NUMERIC)):
@@ -304,7 +304,7 @@ def _short(path: str) -> str:
 @pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
 def test_the_whole_lines_plan_is_flat_and_orders_the_steps(whole):
     """The sequential plan's graph carries the four steps over and orders them, each through the move that takes the
-    shuttle on to the next station's processing point."""
+    shuttle on to the next module's processing point."""
     from aas_model.id_injector import inject_ids
     from aas_model.process_instances import vial_2ml_process
     from modreg import model
