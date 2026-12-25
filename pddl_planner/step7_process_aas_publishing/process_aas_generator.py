@@ -11,7 +11,6 @@ The generated AAS describes a production process instance with:
 """
 
 import logging
-import uuid
 import datetime
 import os
 import json
@@ -82,7 +81,6 @@ class ProcessAASGenerator:
         """
         # Generate unique identifiers
         process_id = self._generate_process_id(order_info)
-        global_asset_id = self._generate_global_asset_id()
         timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
         
         # Build the system ID (config key)
@@ -92,7 +90,7 @@ class ProcessAASGenerator:
             system_id: {
                 'idShort': system_id,
                 'id': f"{self.config.base_url}/aas/{process_id}",
-                'globalAssetId': global_asset_id,
+                'globalAssetId': f"{self.config.base_url}/aas/{process_id}",          # an asset's id is its AAS's
                 'derivedFrom': f"{self.config.base_url}/aas/templates/process",
                 'assetType': f"{self.config.asset_type_base}/{process_id}",
                 'serialNumber': f"PROC-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}",
@@ -219,13 +217,6 @@ class ProcessAASGenerator:
         clean_name = ''.join(c for c in order_name if c.isalnum())[:20]
         timestamp = datetime.datetime.now().strftime('%Y%m%d%H%M%S')
         return f"Process_{clean_name}_{timestamp}"
-    
-    def _generate_global_asset_id(self) -> str:
-        """Generate a unique global asset ID"""
-        import base64
-        unique_id = str(uuid.uuid4())
-        encoded = base64.urlsafe_b64encode(unique_id.encode()).decode().rstrip('=')
-        return f"{self.config.base_url}/assets/{encoded}"
     
     def _generate_process_info(
         self,
