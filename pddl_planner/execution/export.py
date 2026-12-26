@@ -23,7 +23,7 @@ Not yet: loops (groups, D54), and open bindings (the scheduler's, step 8).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
 from aas_model.constants import LAB
@@ -104,28 +104,14 @@ def held_briefly(compiled: Compiled, plan):
     anywhere (a release costs as much at the end), but the graph orders every step before or after a guarded one as the
     plan ran it, so a late release would hold a module past the unit's later steps, and the scheduler with it. A step
     is moved by swapping it with its neighbour while the plan stays valid (a release never passes a step whose
-    precondition is the occupancy), each move kept only if the whole plan still reaches the goal. A module's place is
-    its own while it is held (17 Dec, three shuttles on the table): an Occupying stays before the move into one of the
-    resource's places, a Releasing after the move out of it, so no two shuttles head for one point."""
+    precondition is the occupancy), each move kept only if the whole plan still reaches the goal. What else has to be so
+    before a resource is claimed or let go its capabilities say (D86: a module is released once the shuttle has left its
+    place, the Releasing's Pre; it is claimed before the shuttle has arrived there, the move's Post), not this planner."""
     from unified_planning.engines.sequential_simulator import UPSequentialSimulator
     from unified_planning.plans import SequentialPlan
     problem = compiled.problem
     actions = list(plan.actions)
     meaning = lambda a: getattr(compiled.actions.get(a.action.name) and compiled.actions[a.action.name].capability, "meaning", None)
-
-    def resource(a) -> Optional[str]:
-        """The resource an Occupying or Releasing is of: its fixed subject that is an AAS (no element)."""
-        from modplan.execution import model as m
-        info = compiled.actions.get(a.action.name)
-        return next((s.target for s in getattr(info.capability, "subjects", ()) if isinstance(s, m.FixedSubject)
-                     and "#" not in s.target), None) if info is not None else None
-
-    def touches(a, aas: Optional[str]) -> bool:
-        """Whether ``a`` is a move from or to a place of ``aas`` (a parameter that is one of its elements)."""
-        if aas is None or a.action.name not in compiled.actions or not _moves(step_of(compiled, a), compiled.owners):
-            return False
-        return any(compiled.objects.get(str(p.object()) if p.is_object_exp() else "", "").startswith(aas + "/")
-                   for p in a.actual_parameters)
 
     simulator = UPSequentialSimulator(problem)
     passed = [(None, simulator.get_initial_state())]    # the sequence tried last: each step and the state after it
@@ -145,8 +131,7 @@ def held_briefly(compiled: Compiled, plan):
         return simulator.is_goal(passed[-1][1])
 
     def bubble(i: int, step: int) -> None:
-        held = resource(actions[i])
-        while 0 <= i + step < len(actions) and not touches(actions[i + step], held):
+        while 0 <= i + step < len(actions):
             trial = list(actions)
             trial[i], trial[i + step] = trial[i + step], trial[i]
             if not valid(trial):
@@ -158,15 +143,6 @@ def held_briefly(compiled: Compiled, plan):
         bubble(actions.index(a), -1)
     for a in reversed([a for a in actions if meaning(a) == OCCUPYING]):
         bubble(actions.index(a), +1)
-    # An Occupying the plan ran after the move into its resource's place: moved to right before that move, where the
-    # plan stays valid (an Occupying that hands the unit over needs the shuttle there, and stays).
-    for a in [a for a in actions if meaning(a) == OCCUPYING]:
-        i, held = actions.index(a), resource(a)
-        into = next((j for j in range(i - 1, -1, -1) if touches(actions[j], held)), None)
-        if into is not None:
-            trial = actions[:into] + [a] + [x for x in actions[into:] if x is not a]
-            if valid(trial):
-                actions[:] = trial
     # Of claims made one after the other, those the step after them needs by its end only (a Post of its, D82 (1)) last: that
     # step waits for the others before it starts.
     steps = [step_of(compiled, a) for a in actions]
@@ -262,11 +238,11 @@ def export_branches(segments: list[Segment], envs: Sequence[dict], reading, proc
     steps, instances, pairs, offset = [], [], [], {}
     for k, segment in enumerate(segments):
         found, before = deorder(segment.compiled, segment.plan)
-        # An Occupying between the steps the plan ran around it (before the move in), a Releasing beside the move out:
-        # a claim made when the unit is about to come, not as soon as the order allows, and the place held until the
-        # unit goes (D58: a resource held as briefly as the plan allows, in the graph too).
-        owners = segment.compiled.owners
-        order = _guarded(found, _claims(found, _events(found, before, owners), owners))
+        # An Occupying between the steps the plan ran around it (before the move in), a Releasing right after the step
+        # before it or beside it: a claim made when the unit is about to come, not as soon as the order allows, and the
+        # resource let go once it is not needed (D58: held as briefly as the plan allows, in the graph too).
+        owners, begun = segment.compiled.owners, _begun(segment, before)
+        order = _guarded(found, _claims(found, _events(found, before, owners, begun), owners, begun))
         base = offset[k] = len(steps)
         steps += found
         instances += [[Way(segment.compiled, a)] for a in segment.plan.actions]
@@ -304,7 +280,20 @@ def export(compiled: Compiled, plan, envs: Sequence[dict], reading, process: dic
     AAS environments; ``reading``: their reading. Refused where the graph breaks an error rule of section 17.8 (a guard no
     outcome of the bound capability has)."""
     steps, before = deorder(compiled, plan)
-    return _flat(compiled, steps, _pairs(steps, _events(steps, before, compiled.owners)), list(envs), process, reading, list(plan.actions))
+    order = _events(steps, before, compiled.owners, _begun(Segment(compiled, plan), before))
+    return _flat(compiled, steps, _pairs(steps, order), list(envs), process, reading, list(plan.actions))
+
+
+def _begun(segment: Segment, before: set) -> frozenset:
+    """The pairs of the plan's order (``before``) where the second step needs of the first only what it changes as it starts
+    (D86; its Start effects: a shuttle leaves its place): the second may start once the first has."""
+    from .replay import _Simulated
+    world, actions = _Simulated(segment.compiled), list(segment.plan.actions)
+    state, found = world.initial(), set()                # a continuation's problem starts where it does
+    for i, a in enumerate(actions):
+        found |= {(i, j) for j in range(i + 1, len(actions)) if (i, j) in before and world.joins(actions[j], a, state)}
+        state = world.apply(a, state)
+    return frozenset(found)
 
 
 def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Optional[tuple] = None,
@@ -385,14 +374,13 @@ def _process(name: str) -> str:
     return f"{STRUCTURE}/Processes/{name}"
 
 
-def _claims(steps: list[Step], order: set, owners: Optional[dict] = None) -> set:
+def _claims(steps: list[Step], order: set, owners: Optional[dict] = None, begun: frozenset = frozenset()) -> set:
     """The deordered plan's order (``_events``) with the holds the graph keeps (D58 (5), D59 (3), amended 21 Dec): an Occupying
     before the step the plan ran after it (the move into the resource's place, or its first use), and no earlier than the
     step the plan ran before it may start (after that step's predecessors), so a claim is made while the unit's current
     operation runs and a wait for the resource overlaps that operation instead of following it; a Releasing after the
-    step before it, but where that is the move out of the resource's place, as soon as that move may start (D68): the
-    next unit's claim and its way there overlap the leaving. Not earlier: until the unit's turn has come where it goes next
-    it stands in the place. That no two carriers meet in it is the transport's (it lets one in once the other has left).
+    step before it, but where it needs of that one only what it changes as it starts (``begun``: the shuttle has left the
+    resource's place), once that one has started (D68, D86): the next unit's claim and its way there overlap the leaving.
     Several released one after the other each follow the step before them all: the plan's order among them is chance (23
     Dec), and it would keep apart what two branches end with (``share``). A move that needs the resource only when it has
     arrived (its Post, D82 (1)) starts once the Occupying has, and ends after it."""
@@ -407,8 +395,7 @@ def _claims(steps: list[Step], order: set, owners: Optional[dict] = None) -> set
     for i, kind in enumerate(kinds):
         last = next((k for k in range(i - 1, -1, -1) if kinds[k] != RELEASING), None)
         if kind == RELEASING and last is not None:
-            order |= ({(e, (i, START)) for e, f in order if f == (last, START)} if _moves(steps[last], owners)
-                      else {_after(last, i)})
+            order.add(((last, START), (i, START)) if (last, i) in begun else _after(last, i))
     return _closed(order)
 
 
@@ -600,35 +587,6 @@ def _closed(order: set) -> set:
     return closed
 
 
-def _moves(step: Step, owners: Optional[dict] = None) -> bool:
-    """Whether the step takes its resource from one place to another: after it a variable of the resource itself refers to
-    an element of another (a shuttle's Location, a module's processing point), whichever variable that is. ``owners``: an
-    element -> the AAS that holds it (the tool a changer has in is its own, and no place)."""
-    from modplan.execution import model as m
-    subjects = getattr(step.capability, "subjects", ())
-    own = {i: s.target for i, s in enumerate(subjects) if isinstance(s, m.FixedSubject) and "#" not in s.target}
-
-    def of_another(e) -> bool:
-        place = str(step.bound.get(e.operand.index, ""))
-        return "#" in place and (owners or {}).get(place) != own[e.fluent.subject.index]
-    return any(isinstance(e.operand, m.SubjectRef) and isinstance(e.fluent.subject, m.SubjectRef)
-               and e.fluent.subject.index in own and of_another(e)
-               for e in _effects((step.capability.start, step.capability.end)))
-
-
-def _effects(node):
-    """The effects in a term of the execution model, or in several, however they are combined."""
-    from modplan.execution import model as m
-    if isinstance(node, m.Effect):
-        yield node
-    elif isinstance(node, (tuple, list)):
-        for part in node:
-            yield from _effects(part)
-    elif is_dataclass(node):
-        for f in fields(node):
-            yield from _effects(getattr(node, f.name))
-
-
 def _touched(step: Step, terms, effects: bool, owners: dict) -> set:
     """What ``terms`` of the step change (``effects``) or read: (property, whose), a place's occupant its resource's (17.4)."""
     found = set()
@@ -669,18 +627,21 @@ def _related(first: Step, second: Step, owners: dict) -> bool:
     return _meet(a, b | all_of(second, False)) or _meet(b, all_of(first, False))
 
 
-def _events(steps: list[Step], before: set, owners: Optional[dict] = None) -> set:
+def _events(steps: list[Step], before: set, owners: Optional[dict] = None, begun: frozenset = frozenset()) -> set:
     """The deordered plan's order (``before``: (i, j), step i before step j, transitive) as one between the steps' events
     (closed): j starts once i has ended, but where j needs i by its end only (``_by_its_end``) it starts once i has started
-    and ends once i has ended. ``owners``: a place -> the AAS that holds it."""
+    and ends once i has ended, and where it needs only what i changes as it starts (``begun``) it starts once i has started.
+    ``owners``: a place -> the AAS that holds it."""
     owners = owners or {}
     overlap = {(i, j) for i, j in before if _by_its_end(steps[i], steps[j], owners)}
-    if not overlap:
+    if not overlap and not begun:
         return _closed({_after(i, j) for i, j in before})
     order = set()
     for i, j in before:
         if (i, j) in overlap:
             order |= _overlapping(i, j)
+        elif (i, j) in begun:
+            order.add(((i, START), (j, START)))
         elif _related(steps[i], steps[j], owners) or not any((i, k) in before and (k, j) in before for k in range(len(steps))):
             order.add(_after(i, j))                     # else only a step between the two orders them
     return _closed(order)

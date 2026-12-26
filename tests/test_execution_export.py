@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP need
 @pytest.fixture(scope="module")
 def exported(line):
     from modplan.execution import read
-    from pddl_planner.execution.export import export, solve_plan
+    from pddl_planner.execution.export import export, held_briefly, solve_plan
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem
     reading = read(merged(line))
     product = by_id_short(line, "Vial2mL")
@@ -24,7 +24,7 @@ def exported(line):
     batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     process = by_id_short(line, "Vial2mLFillingSlice")
-    return export(compiled, solve_plan(compiled), line, reading, process), shuttle, line
+    return export(compiled, held_briefly(compiled, solve_plan(compiled)), line, reading, process), shuttle, line
 
 
 def _order(graph):
@@ -47,15 +47,16 @@ def test_the_order_is_the_plans_and_the_shuttle_is_released_after_unloading(expo
     nothing). Filling's assumed outcome guards the edges after it. The shuttle keeps the vial until then and brings it to
     the unloading module's processing point, where Unloading's robot takes it. It lands for Filling, which needs it landed,
     and levitates to move on (D81). A move's place must serve the task by its end (its Post, D82): it starts with the claim
-    of the module and ends no earlier."""
+    of the module and ends no earlier. The filling module is released once the shuttle has left it, so with the move out,
+    not after it (D86)."""
     result, _, _ = exported
     assert _order(result.graph) == [
         ("Filling", "Levitating", "InTolerance"),
         ("Filling", "Occupying_UnloadingModule", "InTolerance"),
-        ("Filling", "Releasing_FillingModule", "InTolerance"),
         ("Landing", "Filling", ""),
         ("Levitating", "MoveToPosition_2", ""),
         ("MoveToPosition", "Landing", ""),
+        ("MoveToPosition_2", "Releasing_FillingModule", "StartToStart"),
         ("MoveToPosition_2", "Unloading", ""),
         ("Occupying_FillingModule", "MoveToPosition", "EndToEnd"),
         ("Occupying_FillingModule", "MoveToPosition", "StartToStart"),
@@ -111,7 +112,7 @@ def test_what_a_move_needs_by_its_end_only_is_claimed_last(line):
     batch = by_id_short(line, "Vial2mLBatch0001")["assetAdministrationShells"][0]["id"]
     compiled = compile_problem(read(merged(line)), line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     names = lambda plan: [compiled.actions[a.action.name].capability.path.split("/")[-1] for a in plan.actions]
-    actions = list(solve_plan(compiled).actions)
+    actions = list(held_briefly(compiled, solve_plan(compiled)).actions)
     move = names(SequentialPlan(actions)).index("MoveToPosition")
     assert names(SequentialPlan(actions[:move])) == ["Occupying", "Occupying"]
     for first in (actions[:move], actions[:move][::-1]):
@@ -133,7 +134,7 @@ def test_a_place_claimed_before_the_way_there_or_only_before_the_step_there(line
     reading = read(merged(line))
     compiled = compile_problem(reading, line, by_id_short(line, "Vial2mL"), {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     graph = export(compiled, solve_plan(compiled), line, reading, by_id_short(line, "Vial2mLFillingSlice")).graph
-    assert {e.relation for e in graph.edges} == {None}
+    assert {e.relation for e in graph.edges if "Releasing" not in e.second} == {None}
     assert ("Occupying_FillingModule", claim, "") in _order(graph)
 
 

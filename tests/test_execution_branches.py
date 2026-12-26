@@ -67,8 +67,9 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
 
 
 def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
-    """D77 (1): a fill out of tolerance and a failed inspection reject the unit by one Rejecting, with one move to it, and
-    whichever way the unit left the line its shuttle is released once. Joined on Any: one way is taken."""
+    """D77 (1): a fill out of tolerance and a failed inspection reject the unit by one Rejecting, and whichever way the unit
+    left the line its shuttle is released once. Joined on Any: one way is taken. The way to it is each branch's own: with the
+    move the module it leaves is released (D86), which is another one."""
     from collections import Counter
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
@@ -83,20 +84,23 @@ def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
     assert into["Releasing_PlanarShuttle1"] == {"Unloading", "Rejecting"} and "Releasing_PlanarShuttle1_2" not in into
     assert into["Releasing_UnloadingModule"] == {"Unloading"} and into["Releasing_RejectingModule"] == {"Rejecting"}
     joined = {name(p) for p, process in result.graph.processes.items() if process.join is not None}
-    assert joined == {"Rejecting", "Releasing_RejectingModule", "Releasing_PlanarShuttle1",
-                      *(n for n in into["Rejecting"] if n.startswith("MoveToPosition"))}
+    assert joined == {"Rejecting", "Releasing_RejectingModule", "Releasing_PlanarShuttle1"}
+    leaving = {n: {r for r, firsts in into.items() if n in firsts and r.startswith("Releasing")}
+               for n in into["Rejecting"] if n.startswith("MoveToPosition")}
+    assert sorted(r.split("_")[1] for (r,) in leaving.values()) == ["FillingModule", "InspectionModule"]
     assert {p.join for p in result.graph.processes.values()} == {None, "Any"}
     assert set(result.steps) == set(result.graph.processes)
 
 
-def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_after_it_beside_the_guard(slice_problem):
+def test_a_claim_runs_beside_the_operation_before_it_and_a_release_beside_the_move_out(slice_problem):
     """Amended 21 Dec: an Occupying no earlier than the step before it may start, so it runs while the unit's current
-    operation does (Capping's claim while the shuttle levitates from Stoppering, D81), still before the move into its place; a Releasing nothing is
-    ordered after runs beside the guarded step (the loading module released while the vial fills)."""
+    operation does (Capping's claim while the shuttle levitates from Stoppering, D81), still before the move into its place; a module is
+    released once the shuttle has set off from it (D86)."""
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
     result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
-    edges = {(e.first.rsplit("/", 1)[-1], e.second.rsplit("/", 1)[-1]) for e in result.graph.edges}
+    name = lambda path: path.rsplit("/", 1)[-1]                          # noqa: E731
+    edges = {(name(e.first), name(e.second)) for e in result.graph.edges}
     after: dict[str, set] = {}
     for a, b in edges:
         after.setdefault(a, set()).add(b)
@@ -116,11 +120,12 @@ def test_a_claim_runs_beside_the_operation_before_it_and_a_release_with_nothing_
     assert not reaches(up, "Occupying_CappingModule") and not reaches("Occupying_CappingModule", up)
     assert not reaches("Capping", "Occupying_InspectionModule") and not reaches("Occupying_InspectionModule", "Capping")
     assert reaches("Occupying_CappingModule", "MoveToPosition_4")
-    assert not reaches("Releasing_LoadingModule", "Filling") and not reaches("Filling", "Releasing_LoadingModule")
-    # a module is released beside the move out of it, once the next one is claimed (D68), not after it
-    before = {b: {a for a, y in edges if y == b} for _, b in edges}
+    # a module is released with the move out of it, which waits for the claim of the next one (D68, D86)
+    before: dict[str, list] = {}
+    for e in result.graph.edges:
+        before.setdefault(name(e.second), []).append((name(e.first), e.relation))
     moves = {a: b for a, b in edges if a.startswith("Occupying_") and b.startswith("MoveToPosition")}
-    for module, following in (("Loading", "Filling"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
-        release, claim = f"Releasing_{module}Module", f"Occupying_{following}Module"
-        assert claim in before[release] and before[release] == before[moves[claim]]
-        assert not reaches(moves[claim], release)
+    for module, following in (("Loading", "Filling"), ("Filling", "Stoppering"), ("Stoppering", "Capping"), ("Capping", "Inspection")):
+        assert before[f"Releasing_{module}Module"] == [(moves[f"Occupying_{following}Module"], "StartToStart")]
+    # the module the unit leaves the line at has none: its empty shuttle stays there
+    assert before["Releasing_UnloadingModule"] == [("Unloading", None)]

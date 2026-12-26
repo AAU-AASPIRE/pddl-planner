@@ -13,6 +13,8 @@ in either order, which every order checks. Of a process that touches no value an
 for all (``_alone``): they lead to the same state and refuse the same. An edge with a Relation (17.1): a process may start once the first of a StartToStart
 edge may, and is run, being one instant here, once the first of each EndToEnd edge into it has ended; what it needs from
 its start on (its preconditions but those of its Posts, ``ActionInfo.end_conditions``) has to hold as soon as it may start.
+Where the first of a StartToStart edge changes something as it starts (its Start effects, ``ActionInfo.begins``: a carrier leaves its
+place), it is two instants, and the other may run between them.
 
 The problem is replayed with unified planning's sequential simulator. Not yet: condition guards (the exporter writes none).
 """
@@ -53,7 +55,10 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
             if id(way.compiled) not in worlds:
                 worlds[id(way.compiled)] = world if way.compiled is compiled else _Simulated(way.compiled)
             ways.setdefault(path, {}).setdefault(way.outcome, []).append(way)
-    from modplan.execution.graph import END_TO_END
+    from modplan.execution.graph import END_TO_END, START_TO_START
+    # Those another process may start with whose Start effects change something: run in two instants.
+    begins = {e.first for e in graph.edges if e.relation == START_TO_START and any(
+        worlds[id(way.compiled)].begins(way.instance) for possible in ways.get(e.first, {}).values() for way in possible)}
     into, ends = {}, {}                                 # process -> the edges that decide its start; the firsts it ends after
     for edge in graph.edges:
         if edge.relation == END_TO_END:
@@ -67,7 +72,7 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
     seen, stack = set(), [(world.initial(), (), ())]
     while stack:
         state, status, ended = stack.pop()
-        status, ended = _settled(graph, into, dict(status), dict(ended))
+        status, ended = _settled(graph, into, begins, dict(status), dict(ended))
         key = (world.key(state), frozenset(status.items()), frozenset(ended.items()))
         if key in seen:
             continue
@@ -78,26 +83,33 @@ def replay(compiled: Compiled, graph, instances: dict) -> int:
             if not world.goal(state):
                 raise Refused(f"a run of the graph ends without the goal: {_run(ended)}")
             continue
-        started = [p for p, s in status.items() if s == "ready"]
-        ready = [p for p in started if all(status.get(first) in ("done", "skipped") for first in ends.get(p, ()))]
-        if not ready:
+        started = [p for p, s in status.items() if s in ("ready", "begun")]
+        starting = [p for p in started if p in begins and status[p] == "ready"]
+        ready = [p for p in started if p not in starting and all(status.get(first) in ("done", "skipped") for first in ends.get(p, ()))]
+        if not ready and not starting:
             raise Refused(f"the graph is stuck with processes waiting after {_run(ended)}")
         for path in started:                            # it may run already, and waits at its end for another
-            if path in ready:
+            if path in ready or path in starting and not ends.get(path):
                 continue
             runs = [way for possible in ways[path].values() for way in possible]
-            if not any(worlds[id(way.compiled)].starts(way.instance, state) for way in runs):
+            if status[path] == "ready" and not any(worlds[id(way.compiled)].starts(way.instance, state) for way in runs):
                 raise Refused(f"{path}: what it needs from its start on does not hold where the graph may start it,"
                               f" after {_run(ended)}")
             for first in ends[path]:                    # and changes nothing that one needs, which runs meanwhile
-                if status.get(first) == "ready" and any(worlds[id(way.compiled)].disturbs(way.instance, other.instance)
+                if status.get(first) in ("ready", "begun") and any(worlds[id(way.compiled)].disturbs(way.instance, other.instance)
                                                         for way in runs for possible in ways[first].values() for other in possible
                                                         if other.compiled is way.compiled):
                     raise Refused(f"{path}: it changes what {first} needs, which may run at the same time, after {_run(ended)}")
+        for path in starting:
+            found = [begun for possible in ways[path].values() for way in possible if worlds[id(way.compiled)].starts(way.instance, state)
+                     and (begun := worlds[id(way.compiled)].begin(way.instance, state)) is not None]
+            if not found:
+                raise Refused(f"{path}: it does not apply where the graph may run it, after {_run(ended)}")
+            stack += [(begun, tuple({**status, path: "begun"}.items()), tuple(ended.items())) for begun in found]
         for path in next(([p] for p in ready if alone(p, status)), ready):
             for outcome, possible in ways[path].items():
                 reached = [after for way in possible
-                           if (after := worlds[id(way.compiled)].apply(way.instance, state)) is not None]
+                           if (after := worlds[id(way.compiled)].apply(way.instance, state, begun=status[path] == "begun")) is not None]
                 if not reached:
                     raise Refused(f"{path}: {possible[0].instance} does not apply where the graph may run it,"
                                   f" after {_run(ended)}")
@@ -155,8 +167,9 @@ def _alone(graph, touched: dict):
     return alone
 
 
-def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
-    """Every process decided that can be (17.2): ready (to run) or skipped."""
+def _settled(graph, into: dict, begins: set, status: dict, ended: dict) -> tuple[dict, dict]:
+    """Every process decided that can be (17.2): ready (to run) or skipped. One that may start with one of ``begins`` waits
+    until that has begun."""
     changed = True
     while changed:
         changed = False
@@ -164,7 +177,8 @@ def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
             if path in status:
                 continue
             edges = into.get(path, [])
-            if any(status.get(e.first) not in (("ready", "done", "skipped") if e.relation else ("done", "skipped")) for e in edges):
+            if any(status.get(e.first) not in ("done", "skipped") and not (
+                    e.relation and status.get(e.first) == ("begun" if e.first in begins else "ready")) for e in edges):
                 continue
             status[path] = "ready" if process.runs([_true(e, status, ended) for e in edges]) else "skipped"
             changed = True
@@ -173,7 +187,7 @@ def _settled(graph, into: dict, status: dict, ended: dict) -> tuple[dict, dict]:
 
 def _true(edge, status: dict, ended: dict) -> bool:
     if edge.relation:                                   # StartToStart: first may have started
-        return status.get(edge.first) in ("ready", "done")
+        return status.get(edge.first) in ("ready", "begun", "done")
     if status.get(edge.first) != "done":
         return False
     return edge.outcome is None or ended.get(edge.first) == edge.outcome
@@ -234,9 +248,45 @@ class _Simulated:
     def key(self, state):
         return tuple(state.get_value(f) for f in self.watched)
 
-    def apply(self, instance, state):
-        """The state after ``instance``; None where it does not apply."""
-        return self.simulator.apply(state, instance)
+    def apply(self, instance, state, begun: bool = False):
+        """The state after ``instance``; None where it does not apply. ``begun``: it has started already (``begin``)."""
+        if begun:
+            state = self.begin(instance, state, back=True)
+        return self.simulator.apply(state, instance) if state is not None else None
+
+    def begins(self, instance) -> list:
+        """What ``instance`` changes as it starts: (the value gone from then on, the one instead), where they differ."""
+        given = dict(zip(instance.action.parameters, instance.actual_parameters))
+        pairs = [[value.substitute(given).simplify() for value in pair]
+                 for pair in getattr(self.compiled.actions[instance.action.name], "begins", ())]
+        return [(gone, come) for gone, come in pairs if gone != come]
+
+    def begin(self, instance, state, back: bool = False):
+        """The state once ``instance`` has started, from the one before; ``back``: the other way. None where it is neither."""
+        true, false = (getattr(self.problem.environment.expression_manager, n)() for n in ("TRUE", "FALSE"))
+        values = {}
+        for gone, come in self.begins(instance):
+            gone, come = (come, gone) if back else (gone, come)
+            if not state.get_value(gone).bool_constant_value():
+                return None
+            values.update({gone: false, come: true})
+        return state.make_child(values) if values else state
+
+    def joins(self, second, first, state) -> bool:
+        """Whether ``second`` may start once ``first``, which runs from ``state``, has started: what it needs of what first
+        changes holds from then on and after first, and it changes nothing that first reads or changes."""
+        if not self.begins(first):
+            return False
+        begun, after = self.begin(first, state), self.apply(first, state)
+        one, two = self.touched(first), self.touched(second)
+        if begun is None or after is None or _share(two.writes, one.reads) or _share(two.writes, one.writes):
+            return False
+        from unified_planning.model.walkers import StateEvaluator
+        given = dict(zip(second.action.parameters, second.actual_parameters))
+        free, evaluator = self.problem.environment.free_vars_extractor, StateEvaluator(self.problem)
+        changed = {f(*arguments) for f, several in one.writes.items() for arguments in several or ()} | {f for p in self.begins(first) for f in p}
+        needs = [pre for pre in (p.substitute(given).simplify() for p in second.action.preconditions) if changed & free.get(pre)]
+        return all(evaluator.evaluate(pre, s).bool_constant_value() for pre in needs for s in (begun, after))
 
     def starts(self, instance, state) -> bool:
         """Whether what ``instance`` needs from its start on holds: its preconditions, but for what its Posts need."""

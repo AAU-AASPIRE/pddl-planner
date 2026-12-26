@@ -77,6 +77,7 @@ class ActionInfo:
     within: Optional[str] = None                        # that step's RequiredCapability (its idShort path in the product)
     at_end: tuple = ()                                  # its Posts another action brings about: needed by its end only (5.6)
     end_conditions: tuple = ()                          # their preconditions in the problem, where an action is one instant
+    begins: tuple = ()                                  # its Start effects on object values: (the fluent false from then on, the one true)
 
 
 @dataclass
@@ -581,7 +582,8 @@ class _Compiler:
             self._loss(capability, capability.path, "duration", "relaxed", "one instant; the call takes its time")
         for term in capability.during:
             self._loss(capability, term.path, "during", "relaxed", "the module's own timing")
-        for term in [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf)]:
+        begins, passing = self._begins(capability, considered, subjects, olds)
+        for term in [t for t in [*capability.start, *capability.end] if not isinstance(t, m.OneOf) and t not in passing]:
             self._effect(term, capability, subjects, action, olds)
         for term in oneofs:
             nominal = self._nominal(term)
@@ -614,7 +616,25 @@ class _Compiler:
         self.problem.add_action(action)
         return name, ActionInfo(capability, tuple(params), outcome,
                                 step.node if step else None, step.requirement.path if step else None,
-                                tuple(at_end), tuple(end_conditions))
+                                tuple(at_end), tuple(end_conditions), begins)
+
+    def _begins(self, capability, considered: list, subjects: dict, olds: dict) -> tuple[tuple, list]:
+        """What the Start effects change of an object value (a carrier leaves its place), for what may run beside the action
+        (``ActionInfo.begins``), and those of them an End effect overwrites: an action of one instant ends with that one's value."""
+        from modplan.execution import model as m
+        ends = {(t.property, t.subject.index) for t in _flat([*(t for t in capability.end if not isinstance(t, m.OneOf)),
+                                                              *(e for o in considered for e in o.effects)])}
+        begins, passing = [], []
+        for term in _flat(t for t in capability.start if not isinstance(t, m.OneOf)):
+            key = (term.property, term.subject.index)
+            if key not in olds:
+                continue
+            fluent, _ = self._fluent(term.property, term.operand)
+            value = self.nothing if term.op == "clear" else self._value(term.operand, capability, subjects, numeric=False)
+            begins.append((fluent(subjects[key[1]], olds[key]), fluent(subjects[key[1]], value)))
+            if key in ends:
+                passing.append(term)
+        return tuple(begins), passing
 
     def _nominal(self, one_of):
         """The outcome a sequential plan assumes: the one the capability says is the expected one (its ExpectedOutcome, D77

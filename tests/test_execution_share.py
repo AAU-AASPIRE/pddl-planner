@@ -42,33 +42,16 @@ def test_an_outcome_no_order_is_guarded_by_counts_as_a_run():
 
 def test_releases_in_a_row_follow_the_step_before_them_whatever_order_the_plan_ran_them_in():
     """Else a branch that released the module first and one that released the shuttle first would share neither."""
-    from modplan.execution.model import Effect, FixedSubject, Fluent, SubjectRef
     from pddl_planner.execution.export import END, RELEASING, START, _claims
-    moved = (Effect("End/Term_00", Fluent("End/Term_00/Term_00", "urn:standsAt", SubjectRef(0)), "assign", SubjectRef(1)),)
-    subjects, bound = (FixedSubject("This truck", "urn:truck"), None), {0: "urn:truck", 1: "urn:dock/Variables#Door"}
 
-    def ordered(*meanings):
-        steps = [SimpleNamespace(capability=SimpleNamespace(meaning=m, subjects=subjects, start=(), end=moved if m == "Move" else ()),
-                                 bound=bound) for m in meanings]
-        return {(a[0], b[0]) for a, b in _claims(steps, set()) if (a[1], b[1]) == (END, START)}
+    def ordered(*meanings, begun=(), events=(END, START)):
+        steps = [SimpleNamespace(capability=SimpleNamespace(meaning=m), bound={}) for m in meanings]
+        return {(a[0], b[0]) for a, b in _claims(steps, set(), begun=frozenset(begun)) if (a[1], b[1]) == events}
     assert ordered("Unloading", RELEASING, RELEASING) == {(0, 1), (0, 2)}
-    assert ordered("Filling", "Claim", "Move", RELEASING, RELEASING) == set()     # as soon as the move may start (D68)
+    leaving = [(2, 3), (2, 4)]                                                     # what the move changes as it starts lets both go (D86)
+    assert ordered("Filling", "Claim", "Move", RELEASING, RELEASING, begun=leaving) == set()
+    assert ordered("Filling", "Claim", "Move", RELEASING, RELEASING, begun=leaving, events=(START, START)) == set(leaving)
     assert ordered(RELEASING, RELEASING) == set()
-
-
-def test_a_move_is_told_by_its_effect_not_by_a_name():
-    from modplan.execution.model import Effect, FixedSubject, Fluent, RuntimeSubject, SubjectRef
-    from pddl_planner.execution.export import _moves
-
-    def step(of, to, op="assign"):
-        effect = Effect("End/Term_00", Fluent("End/Term_00/Term_00", "urn:any", SubjectRef(of)), op, SubjectRef(to))
-        return SimpleNamespace(capability=SimpleNamespace(subjects=subjects, start=(), end=(effect,)), bound=bound)
-    subjects = (FixedSubject("This truck", "urn:truck"), RuntimeSubject("A door", "urn:Door"), RuntimeSubject("The load", "urn:Load"))
-    bound = {0: "urn:truck", 1: "urn:dock/Variables#Door", 2: "urn:load"}
-    assert _moves(step(0, 1))                       # the truck itself is at an element of the dock
-    assert not _moves(step(0, 2))                   # it refers to the load, which is no place
-    assert not _moves(step(2, 1))                   # the load is at the door: the truck has not moved
-    assert not _moves(step(0, 1), {bound[1]: "urn:truck"})       # the door is the truck's own
 
 
 def test_with_more_runs_than_are_followed_nothing_is_shared(monkeypatch):

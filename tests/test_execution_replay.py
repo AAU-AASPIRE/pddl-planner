@@ -133,3 +133,52 @@ def test_a_process_that_overlaps_another_may_not_change_what_that_one_needs():
     assert _overlapping("there") == 3
     with pytest.raises(Refused, match="Move: it changes what Claim needs"):
         _overlapping("free")
+
+
+def _left(relation, needs_place_after=False):
+    """The replay of a cart that works at A, then goes to B; A is released once the cart has left it. ``relation``: of the edge
+    from the move to the release; ``needs_place_after``: the release needs the cart at A instead."""
+    from modplan.execution.graph import Edge, Graph, Process
+    from pddl_planner.execution.replay import _Simulated, replay
+    from unified_planning.shortcuts import BoolType, Fluent, InstantaneousAction, Not, Object, Problem, UserType
+    place = UserType("Place")
+    problem, at, free, worked = Problem("cart"), Fluent("at", BoolType(), p=place), Fluent("free", BoolType()), Fluent("worked", BoolType())
+    a, b, nowhere = (Object(n, place) for n in ("A", "B", "nowhere"))
+    problem.add_objects([a, b, nowhere])
+    for fluent in (at, free, worked):
+        problem.add_fluent(fluent, default_initial_value=False)
+    problem.set_initial_value(at(a), True)
+    work, move, release = (InstantaneousAction(n) for n in ("Work", "Move", "Release"))
+    work.add_precondition(at(a))
+    work.add_effect(worked, True)
+    move.add_precondition(at(a))
+    move.add_effect(at(a), False)
+    move.add_effect(at(b), True)
+    release.add_precondition(at(a) if needs_place_after else Not(at(a)))
+    release.add_effect(free, True)
+    problem.add_actions([work, move, release])
+    problem.add_goal(free())
+    problem.add_goal(at(b))
+    compiled = SimpleNamespace(problem=problem, actions={
+        n: SimpleNamespace(outcome=None, begins=((at(a), at(nowhere)),) if n == "Move" else ()) for n in ("Work", "Move", "Release")})
+    ways = {n: problem.action(n)() for n in compiled.actions}
+    edges = (Edge("Work_Move", "Work", "Move", None), Edge("Move_Release", *(("Move", "Release") if relation != "beside" else ("Work", "Release")),
+                                                              None, relation=None if relation == "beside" else relation))
+    graph = Graph("urn:test", "urn:test:graph", "Test", {n: Process(n) for n in ways}, edges)
+    world = _Simulated(compiled)
+    assert world.joins(ways["Release"], ways["Move"], world.initial()) is not needs_place_after
+    assert not world.joins(ways["Move"], ways["Work"], world.initial())        # Work changes nothing as it starts
+    return replay(compiled, graph, ways)
+
+
+def test_what_needs_a_place_left_runs_once_the_move_has_started():
+    """D86: the move is two instants where another may start with it: under way, the cart is at no place."""
+    assert _left("StartToStart") > _left(None) > 0
+
+
+def test_it_may_not_run_before_the_move_has_started_nor_need_what_it_undoes():
+    from pddl_planner.execution.problem import Refused
+    with pytest.raises(Refused, match="Release.*does not apply"):
+        _left("beside")
+    with pytest.raises(Refused, match="Release.*does not apply"):
+        _left("StartToStart", needs_place_after=True)
