@@ -62,7 +62,8 @@ def solve_plan(compiled: Compiled, engine: str = "enhsp"):
 def solve_goal_by_goal(compiled: Compiled, engine: str = "enhsp"):
     """A plan that reaches the goals one after another, each from where the plan so far leads, and keeps those reached before
     it: for a goal of many resources that do not depend on each other, where a search over all of them at once tries their
-    steps in every order (seven resources to clear, reset and start: no plan in ten minutes). It may cost more than the
+    steps in every order (seven resources to clear, reset and start: no plan in ten minutes). What the task occupied it
+    releases last: a person who does several things for it accepts it once. It may cost more than the
     cheapest plan. ValueError where a goal is not reached from there; a plan for all at once may still exist."""
     from unified_planning.model.walkers import StateEvaluator
     from unified_planning.plans import ActionInstance, SequentialPlan
@@ -77,8 +78,8 @@ def solve_goal_by_goal(compiled: Compiled, engine: str = "enhsp"):
         def holds(goal) -> bool:
             return evaluator.evaluate(goal, state).bool_constant_value()
 
-        kept = [goal for goal in goals if holds(goal)]
-        for goal in goals:
+        kept = [goal for goal in goals if holds(goal) and goal not in compiled.releases]
+        for goal in sorted(goals, key=lambda g: g in compiled.releases):
             if goal in kept:
                 continue
             if not holds(goal):

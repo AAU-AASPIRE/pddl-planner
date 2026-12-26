@@ -16,6 +16,8 @@ The formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capabili
   `OneOf` is determinised to its nominal outcome (the one the capability says is the expected one, D77 (3), or the one
   `assume` names: all-outcome determinisation, replanned on the outcome that occurred, D58), a value only the call gives (an output, a
   `measured` effect) is not planned with. Each is a `Loss` the tree covers at run time.
+- **Quantifiers** are written out over the problem's objects of the kind they range over: every instance of it on the line.
+- **What the call answers** is planned with where a Post of the capability bounds it (at least what was asked for): as that bound.
 - **Reservoirs** are assumed sufficient (D84): what the line's actions only use up and only ask a minimum of (the stoppers
   in a module) belongs to one resource and all its orders, and no plan of one unit could bring more of it.
 
@@ -47,6 +49,7 @@ NOTHING = "nothing"                 # the value of an object fluent that has non
 THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
 # The capability sets a line plans with; an auxiliary one where it is done for a task (``planned_with``).
 PLANNED_SETS = ("OfferedCapabilities", "ModuleControl")
+CHANGEOVER_SET = "ChangeoverCapabilities"           # what sets the line up between orders (D85): never for a unit
 REJECTING = f"{LAB}Rejecting"
 OCCUPIED_BY = f"{LAB}OccupiedBy"
 
@@ -91,6 +94,7 @@ class Compiled:
     product: str = ""                                   # the id of the product's AAS (what the unit's constants are read from)
     named: frozenset = frozenset()                      # the AASs the goal names (its fixed subjects): not interchangeable
     owners: dict = field(default_factory=dict)          # an element among the objects -> the AAS that holds it
+    releases: frozenset = frozenset()                   # of the problem's goals those that nothing is occupied any more
 
 
 @dataclass(frozen=True)
@@ -135,9 +139,20 @@ def planned_with(capability) -> bool:
     steps, or the executor's (stopping what failed)."""
     from modplan.execution import model as m
     sets = capability.path.split("/")
+    if len(sets) > 1 and sets[1] == CHANGEOVER_SET:
+        return False
     return (len(sets) > 1 and sets[1] in PLANNED_SETS) or any(
         isinstance(t, m.Condition) and t.property == OCCUPIED_BY and t.op == "eq" and isinstance(t.operand, m.SubjectRef)
         for t in capability.pre)
+
+
+def sets_up(capabilities: Iterable) -> list:
+    """Of ``capabilities`` those a changeover is planned with (D85): what sets the line up between orders, and that whoever does it
+    accepts and leaves the task (their module control)."""
+    capabilities = list(capabilities)
+    of = lambda c: (c.path.split("/") + [""])[1]                                                     # noqa: E731
+    who = {c.aas for c in capabilities if of(c) == CHANGEOVER_SET}
+    return [c for c in capabilities if of(c) == CHANGEOVER_SET or (c.aas in who and of(c) == "ModuleControl")]
 
 
 def element_at(envs: list[dict], identity: str) -> Optional[dict]:
@@ -284,6 +299,7 @@ class _Compiler:
         self.iris: dict[str, str] = {}                  # object name -> IRI
         self.fluents: dict[str, tuple[object, str]] = {}  # property -> (UP fluent, kind: number|boolean|object)
         self.losses: list[Loss] = []
+        self._at_variable: dict[str, object] = {}       # a quantifier's variable -> the object its body is written out for
         self.places_occupied = False                    # whether a condition asks whom a place is occupied by (17.4)
         self.knowledge = {}
         for k in reading.knowledge:
@@ -329,6 +345,8 @@ class _Compiler:
 
     def _type_of_aas(self, shell: dict):
         derived = ((shell.get("derivedFrom") or {}).get("keys") or [{}])[0].get("value")
+        if derived and not derived.startswith(TYPE_AAS):    # one of a kind that is no type of the catalog (a lot of a part)
+            return self.thing
         return self._stands_for(derived) if derived else self._type("Resource")
 
     def _object(self, iri: str, name: str, kind):
@@ -414,7 +432,9 @@ class _Compiler:
             fluent, kind = self._fluent(operand.property)
             if kind == "object":
                 raise Refused(f"{capability.path}: an object fluent as an operand")
-            return fluent(subjects[operand.subject.index])
+            return fluent(self._of(operand.subject, subjects))
+        if isinstance(operand, m.VariableRef):
+            return self._at_variable[operand.id]
         if isinstance(operand, m.Parameter):
             call = capability.call
             source = next((i for i in (call.inputs if call else ()) if i.target == f"{operand.operation}/{operand.variable}"), None)
@@ -452,7 +472,9 @@ class _Compiler:
             return up.Or(*[c for c in (self._condition(t, capability, subjects, action) for t in term.terms) if c is not None])
         if isinstance(term, m.Fluent):
             fluent, kind = self._fluent(term.property)
-            return fluent(subjects[term.subject.index])
+            return fluent(self._of(term.subject, subjects))
+        if isinstance(term, (m.Exists, m.ForAll)):
+            return self._quantified(term, capability, subjects, action)
         if not isinstance(term, m.Condition):
             raise Refused(f"{capability.path}: {type(term).__name__} in a condition")
         if term.op == "unchanged":
@@ -461,8 +483,9 @@ class _Compiler:
             self._loss(capability, term.path, "reservoir", "relaxed", "assumed sufficient; the tree checks it before the call")
             return up.TRUE()
         fluent, kind = self._fluent(term.property, term.operand)
-        subject = subjects[term.subject.index]
-        if term.property == OCCUPIED_BY and _is_element(capability.subjects[term.subject.index]):
+        subject = self._of(term.subject, subjects)
+        if term.property == OCCUPIED_BY and isinstance(term.subject, m.SubjectRef) and _is_element(
+                capability.subjects[term.subject.index]):
             self.places_occupied = True
         if kind == "object":
             value = self._value(term.operand, capability, subjects, numeric=False)
@@ -487,6 +510,67 @@ class _Compiler:
             # (a goal's they do not; blind search finds the plan). The same states.
             return up.And(up.GE(f, value), up.LE(f, value))
         return ops[term.op](f, value)
+
+    def _of(self, ref, subjects):
+        """What a term is about: one of the capability's subjects, or what a quantifier around it stands at."""
+        from modplan.execution import model as m
+        return self._at_variable[ref.id] if isinstance(ref, m.VariableRef) else subjects[ref.index]
+
+    def _quantified(self, term, capability, subjects, action):
+        """An Exists or a ForAll, written out: its body for every object of the kind, in an Or or an And. For any task: a
+        plan knows only its own, and a resource occupied by another holds that one, whichever it is, so ``the value is some
+        task`` is ``it has a value``."""
+        from modplan.execution import model as m
+        up = self.up
+        kind = term.variable.stands_for
+        if kind == TASK_KIND:
+            (body,) = term.body if len(term.body) == 1 else (None,)
+            if not (isinstance(body, m.Condition) and body.op == "eq" and body.operand == m.VariableRef(term.variable.id)
+                    and isinstance(term, m.Exists)):
+                raise Refused(f"{term.path}: of any task a plan can only ask whether a value is one")
+            fluent, _ = self._fluent(body.property)
+            return up.Not(fluent(self._of(body.subject, subjects), self.nothing))
+        wanted = self._stands_for(kind)
+        parts = []
+        for obj in list(self.objects.values()):
+            at = obj.type
+            while at is not None and at != wanted:
+                at = at.father
+            if at is None:
+                continue
+            self._at_variable[term.variable.id] = obj
+            parts += [up.And(*[c for c in (self._condition(t, capability, subjects, action) for t in term.body) if c is not None])]
+        self._at_variable.pop(term.variable.id, None)
+        return (up.Or if isinstance(term, m.Exists) else up.And)(*parts) if parts else (
+            up.FALSE() if isinstance(term, m.Exists) else up.TRUE())
+
+    def _instances(self, capabilities: list, goal):
+        """An object for every instance on the line of a kind a condition ranges over, before a condition is written out."""
+        from modplan.execution import model as m
+        from aas_model.types import TYPES
+        kinds = {q.variable.stands_for for q in _every(([(*c.pre, *c.invariant, *c.post) for c in capabilities], goal.condition),
+                                                       (m.Exists, m.ForAll))} - {TASK_KIND}
+        for env in self.envs if kinds else ():
+            shell = self._shell(env)
+            at = ((shell.get("derivedFrom") or {}).get("keys") or [{}])[0].get("value", "")
+            while at and at not in kinds:
+                spec = TYPES.get(at.removeprefix(TYPE_AAS))
+                at = TYPE_AAS + spec.parent if spec and spec.parent else None
+            if at and (shell.get("assetInformation") or {}).get("assetKind") != "Type":
+                self._fixed(shell["id"])
+
+    def _at_least(self, term, capability, subjects):
+        """What a value only the call answers is planned with: the bound a Post of the capability puts on what ``term`` assigns
+        it to (Replenish: at least the amount wanted). None where none does; the call is held to it when it ends."""
+        from modplan.execution import model as m
+        for post in capability.post if term.op == "assign" else ():
+            if (isinstance(post, m.Condition) and post.op in ("eq", "geq", "leq")
+                    and (post.property, post.subject) == (term.property, term.subject)):
+                try:
+                    return self._value(post.operand, capability, subjects, numeric=self._fluent(term.property)[1] == "number")
+                except _RunTime:
+                    continue
+        return None
 
     def _effect(self, term, capability, subjects, action, olds):
         """Add `term`'s effects to `action`."""
@@ -518,8 +602,11 @@ class _Compiler:
                 return
             value = self._value(term.operand, capability, subjects, numeric=kind == "number") if term.op != "clear" else None
         except _RunTime as known_later:
-            self._loss(capability, term.path, "output", "relaxed", f"{known_later}: the tree writes it after the call")
-            return
+            value = self._at_least(term, capability, subjects) if kind == "number" else None
+            self._loss(capability, term.path, "output", "relaxed" if value is None else "bounded",
+                       f"{known_later}: the tree writes it after the call")
+            if value is None:
+                return
         if kind == "boolean":
             action.add_effect(fluent(subject), bool(value) if term.op == "assign" else False)
         elif term.op == "assign":
@@ -555,6 +642,8 @@ class _Compiler:
             [e for o in considered for e in o.effects]
         hidden = {}                                     # (property, subject index) -> the parameter of its old value
         for term in _flat(effects):
+            if isinstance(term.operand, m.Parameter) and term.operand.output:
+                continue                                # not planned with: no old value of it to take away
             if term.op in ("assign", "clear") and self._fluent(term.property, term.operand)[1] == "object":
                 hidden.setdefault((term.property, term.subject.index), f"old_{_name(_local(term.property)).lower()}_{term.subject.index}")
         kinds = {p: self._stands_for(capability.subjects[i].stands_for) for i, p in params}
@@ -742,6 +831,7 @@ class _Compiler:
         self._goal = goal
         disposition = self._rejected = _disposition(capabilities, goal)
         self._assumed = self._reservoirs(capabilities, goal)
+        self._instances(capabilities, goal)
         actions = {}
         for c in capabilities:
             if c.meaning == REJECTING:
@@ -764,7 +854,7 @@ class _Compiler:
         for term in goal.condition:
             condition = self._condition(term, _GoalScope(goal), bound)
             self.problem.add_goal(condition)
-        self._released()
+        releases = self._released()
         owners = self._owners()
         if self.places_occupied:
             self._occupy_places(owners)
@@ -773,7 +863,7 @@ class _Compiler:
         actions = {name: replace(info, end_conditions=tuple(folded.get((name, c), c) for c in info.end_conditions))
                    for name, info in actions.items()}
         return Compiled(self.problem, actions, dict(self.iris), self.losses, self.formalism, unit=unit, owners=owners,
-                        product=self.product["assetAdministrationShells"][0]["id"],
+                        product=self.product["assetAdministrationShells"][0]["id"], releases=releases,
                         named=frozenset(g.target for g in self._goal.subjects if isinstance(g, m.FixedSubject)))
 
     def _fold_static(self):
@@ -802,13 +892,15 @@ class _Compiler:
 
     def _released(self):
         """A unit's plan ends with every resource its task occupied released (D35: its claim lasts from Occupy to Release),
-        whatever the product's goal says: no resource of the line is still `OccupiedBy` the task (D50)."""
+        whatever the product's goal says: no resource of the line is still `OccupiedBy` the task (D50). The goals that say so."""
         if OCCUPIED_BY not in self.fluents:
-            return
+            return frozenset()
         fluent, _ = self.fluents[OCCUPIED_BY]
+        before = len(self.problem.goals)
         for iri, obj in self.objects.items():
             if iri not in (NOTHING, UNIT_KEY, TASK_KEY) and self._env(iri) is not None:
                 self.problem.add_goal(self.up.Not(fluent(obj, self.task)))
+        return frozenset(self.problem.goals[before:])
 
     def _initial(self, owners: dict):
         """Set the problem's initial state; ``owners``: the places occupied as their resource is. The unit's values."""
@@ -974,4 +1066,4 @@ class _GoalScope:
 
 
 __all__ = ["ActionInfo", "Compiled", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "TASK", "TASK_KEY", "UNIT", "UNIT_KEY",
-           "compile_problem", "element_at", "planned_with", "requirement", "solve", "step_of"]
+           "compile_problem", "element_at", "planned_with", "requirement", "sets_up", "solve", "step_of"]
