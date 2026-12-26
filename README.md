@@ -14,7 +14,7 @@ Both plan through Unified Planning (`third_party/unified-planning`, a fork with 
 | Where | What |
 | --- | --- |
 | `pddl_planner/step0_validation` … `step7_process_aas_publishing` | The pipeline, one package per step (`Planner.` in AP2030-UNS) |
-| `pddl_planner/execution` | The planner in use; reads the AASs with aaspire-tools' `modplan.execution`. `problem.py`: the line's problem (PDDL 2.1, numeric) with its LossReport, solved by ENHSP, and the plans from each other outcome on; `goal.py`, `sequence.py`: the goal and the order of the steps, from the Bill of Process; `share.py`: steps two branches have in common; `export.py`: the process graph; `replay.py`: every graph run through every outcome before it is written |
+| `pddl_planner/execution` | The planner in use; reads the AASs with aaspire-tools' `modplan.execution`. `problem.py`: the line's problem (PDDL 2.1, numeric) with its LossReport, solved by ENHSP, and the plans from each other outcome on; `goal.py`, `sequence.py`: the goal and the order of the steps, from the Bill of Process; `export.py`: the process graph, each branch with its own steps to its end; `replay.py`: every graph run through every outcome before it is written |
 | `pddl_planner/production_planner_service.py` | The service: planning requests over MQTT |
 | `pddl_planner/templates/`, `pddl_planner/bt_simulation/` | BT templates, simulating a tree |
 | `examples/`, `experiments/`, `output/` | Examples, the evaluation's experiments, their output |

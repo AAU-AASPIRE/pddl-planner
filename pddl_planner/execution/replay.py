@@ -31,7 +31,7 @@ LIMIT = 200_000                                         # configurations: the or
 @dataclass(frozen=True, eq=False)
 class Way:
     """A way a process may run: an action instance of the problem of ``compiled``, ending with the outcome that problem
-    assumes. A process has one per outcome it is followed with, and more where branches share it: each branch's."""
+    assumes. A process has one per outcome it is followed with, and more where branches join in it: each branch's."""
     compiled: Compiled
     instance: object
 

@@ -231,8 +231,8 @@ def _again(problem, instance):
 
 def export_branches(segments: list[Segment], envs: Sequence[dict], reading, process: dict) -> Exported:
     """The segments (``plan_branches``) as the Process AAS ``process``'s one graph: each deordered as ``export`` does,
-    a continuation's first steps after its guarded step, the edges guarded by the outcome it continues after. A step two
-    branches have in common is one process (``share``). The graph is replayed from the unit's start with every outcome a
+    a continuation's first steps after its guarded step, the edges guarded by the outcome it continues after. Each branch keeps
+    its own steps to its end, also where two end alike. The graph is replayed from the unit's start with every outcome a
     segment continues after."""
     from .replay import Way
     steps, instances, pairs, offset = [], [], [], {}
@@ -320,19 +320,8 @@ def _publish(graph, leaves: dict, process: dict, reading, origin: dict, ran: Opt
 
 def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], process: dict, reading,
           instances: list) -> Exported:
-    """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over; a step two
-    branches have in common once (``share``), joined on Any."""
+    """The steps as processes of one flat graph (D54), ordered by ``pairs``, the product's steps carried over."""
     from dataclasses import replace
-    from modplan.execution.graph import ANY
-    from .share import share
-    instead = share([(s.capability, s.bound, s.within, compiled.actions[s.action].step) for s in steps], pairs)
-    if instead:
-        for b, a in instead.items():
-            instances[a] = [*instances[a], *instances[b]]
-        kept = {i: k for k, i in enumerate(i for i in range(len(steps)) if i not in instead)}
-        steps, instances = [steps[i] for i in kept], [instances[i] for i in kept]
-        pairs = sorted({(kept[instead.get(i, i)], kept[instead.get(j, j)], g, r) for i, j, g, r in pairs}, key=_by_name)
-    joined = {kept[a] for a in instead.values()} if instead else set()
     graph, leaves, names, planned = _built(steps, pairs, envs, process, compiled.product, compiled.named)
     processes, origin = dict(graph.processes), {path: None for path in graph.processes}
     product_steps = _product_steps(compiled, process)
@@ -344,8 +333,6 @@ def _flat(compiled: Compiled, steps: list[Step], pairs: list, envs: list[dict], 
             processes[path] = replace(processes[path], refines=product_steps[served].refines)
             origin[path] = product_steps[served].path
             carried.add(served)
-        if i in joined:
-            processes[_process(name)] = replace(processes[_process(name)], join=ANY)
     missing = sorted(set(product_steps) - carried)
     if missing:
         raise Refused(f"no action of the plan carries out the product's step(s) {', '.join(missing)}")
@@ -382,8 +369,8 @@ def _claims(steps: list[Step], order: set, owners: Optional[dict] = None, begun:
     step before it, but where it needs of that one only what it changes as it starts (``begun``: the shuttle has left the
     resource's place), once that one has started (D68, D86): the next unit's claim and its way there overlap the leaving.
     Several released one after the other each follow the step before them all: the plan's order among them is chance (23
-    Dec), and it would keep apart what two branches end with (``share``). A move that needs the resource only when it has
-    arrived (its Post, D82 (1)) starts once the Occupying has, and ends after it."""
+    Dec). A move that needs the resource only when it has arrived (its Post, D82 (1)) starts once the Occupying has, and
+    ends after it."""
     kinds = [getattr(step.capability, "meaning", None) for step in steps]
     given, order, owners = order, set(order), owners or {}
     for i, kind in enumerate(kinds):

@@ -1,7 +1,7 @@
 """The cheapest plan with its continuations (D58; pddl_planner.execution.export ``plan_branches``, ``export_branches``,
 ``held_briefly``; problem ``cheapest``): the line's unit planned sequentially at the least nominal duration, its holds
 made as brief as the plan allows, and the outcome the plan did not assume (a fill out of tolerance) planned on to the
-unit's rejection, the two joined in one graph whose edges the outcomes guard."""
+unit's rejection, both in one graph whose edges the outcomes guard."""
 from __future__ import annotations
 
 import shutil
@@ -66,10 +66,10 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
     assert rejecting and not rejecting & {p for p, o in after if o == "InTolerance"}   # the continuation's own processes
 
 
-def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
-    """D77 (1): a fill out of tolerance and a failed inspection reject the unit by one Rejecting, and whichever way the unit
-    left the line its shuttle is released once. Joined on Any: one way is taken. The way to it is each branch's own: with the
-    move the module it leaves is released (D86), which is another one."""
+def test_each_branch_has_its_own_steps_to_its_end(slice_problem):
+    """The graph branches as it was planned (D77 (1), 26 Dec): a fill out of tolerance and a failed inspection each reject the
+    unit by a Rejecting of their own, and each way off the line releases the shuttle. No process is reached on two outcomes of
+    one step, so none states a Join."""
     from collections import Counter
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
@@ -80,15 +80,25 @@ def test_what_the_branches_have_in_common_is_in_the_graph_once(slice_problem):
     for e in result.graph.edges:
         into.setdefault(name(e.second), set()).add(name(e.first))
     held = Counter(name(p).split("_")[0] for p in result.graph.processes)
-    assert held["Rejecting"] == held["Unloading"] == 1
-    assert into["Releasing_PlanarShuttle1"] == {"Unloading", "Rejecting"} and "Releasing_PlanarShuttle1_2" not in into
-    assert into["Releasing_UnloadingModule"] == {"Unloading"} and into["Releasing_RejectingModule"] == {"Rejecting"}
-    joined = {name(p) for p, process in result.graph.processes.items() if process.join is not None}
-    assert joined == {"Rejecting", "Releasing_RejectingModule", "Releasing_PlanarShuttle1"}
+    assert held["Rejecting"] == 2 and held["Unloading"] == 1
+    ends = {n for n in into if n.startswith("Releasing_PlanarShuttle1")}
+    assert sorted(first for n in ends for first in into[n]) == ["Rejecting", "Rejecting_2", "Unloading"] and len(ends) == 3
     leaving = {n: {r for r, firsts in into.items() if n in firsts and r.startswith("Releasing")}
-               for n in into["Rejecting"] if n.startswith("MoveToPosition")}
+               for n in into["Rejecting"] | into["Rejecting_2"] if n.startswith("MoveToPosition")}
     assert sorted(r.split("_")[1] for (r,) in leaving.values()) == ["FillingModule", "InspectionModule"]
-    assert {p.join for p in result.graph.processes.values()} == {None, "Any"}
+    assert {p.join for p in result.graph.processes.values()} == {None}
+
+    def reached(step: str, outcome: str) -> set:
+        found, stack = set(), [name(e.second) for e in result.graph.edges
+                               if name(e.first) == step and (e.outcome or "").endswith("/" + outcome)]
+        while stack:
+            if (one := stack.pop()) not in found:
+                found.add(one)
+                stack += [n for n, firsts in into.items() if one in firsts]
+        return found
+    for step, outcomes in (("Filling", ("InTolerance", "OutOfTolerance")), ("Inspection", ("Passed", "Failed"))):
+        one, other = (reached(step, outcome) for outcome in outcomes)
+        assert one and other and not one & other
     assert set(result.steps) == set(result.graph.processes)
 
 
