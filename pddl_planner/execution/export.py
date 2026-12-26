@@ -107,8 +107,8 @@ def held_briefly(compiled: Compiled, plan):
     precondition is the occupancy), each move kept only if the whole plan still reaches the goal. A module's place is
     its own while it is held (17 Dec, three shuttles on the table): an Occupying stays before the move into one of the
     resource's places, a Releasing after the move out of it, so no two shuttles head for one point."""
+    from unified_planning.engines.sequential_simulator import UPSequentialSimulator
     from unified_planning.plans import SequentialPlan
-    from unified_planning.shortcuts import SequentialSimulator
     problem = compiled.problem
     actions = list(plan.actions)
     meaning = lambda a: getattr(compiled.actions.get(a.action.name) and compiled.actions[a.action.name].capability, "meaning", None)
@@ -127,14 +127,22 @@ def held_briefly(compiled: Compiled, plan):
         return any(compiled.objects.get(str(p.object()) if p.is_object_exp() else "", "").startswith(aas + "/")
                    for p in a.actual_parameters)
 
+    simulator = UPSequentialSimulator(problem)
+    passed = [(None, simulator.get_initial_state())]    # the sequence tried last: each step and the state after it
+
     def valid(sequence) -> bool:
-        with SequentialSimulator(problem) as simulator:
-            state = simulator.get_initial_state()
-            for a in sequence:
-                if not simulator.is_applicable(state, a):
-                    return False
-                state = simulator.apply(state, a)
-            return simulator.is_goal(state)
+        """Whether the sequence runs from the start to the goal. What it begins with in common with the one tried last is
+        not run again: a trial moves one step by one place, and building a simulator takes longer than running a plan."""
+        same = 0
+        while same < min(len(sequence), len(passed) - 1) and passed[same + 1][0] is sequence[same]:
+            same += 1
+        del passed[same + 1:]
+        for a in sequence[same:]:
+            state = simulator.apply(passed[-1][1], a)
+            if state is None:
+                return False
+            passed.append((a, state))
+        return simulator.is_goal(passed[-1][1])
 
     def bubble(i: int, step: int) -> None:
         held = resource(actions[i])
