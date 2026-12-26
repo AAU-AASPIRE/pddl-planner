@@ -16,6 +16,8 @@ The formalism is PDDL 2.1 numeric, sequential (`PDDL21-Numeric`): every capabili
   `OneOf` is determinised to its nominal outcome (the one the capability says is the expected one, D77 (3), or the one
   `assume` names: all-outcome determinisation, replanned on the outcome that occurred, D58), a value only the call gives (an output, a
   `measured` effect) is not planned with. Each is a `Loss` the tree covers at run time.
+- **Reservoirs** are assumed sufficient (D84): what the line's actions only use up and only ask a minimum of (the stoppers
+  in a module) belongs to one resource and all its orders, and no plan of one unit could bring more of it.
 
     compiled = compile_problem(reading, envs, product)
     plan = solve(compiled)                       # [Step(action, capability, {subject index: object IRI}, outcome)]
@@ -28,6 +30,7 @@ engine (`enhsp-opt`) minimises; a plan without a needless step (a move there and
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Iterable, Mapping, Optional
 
@@ -55,7 +58,7 @@ class Refused(ValueError):
 @dataclass(frozen=True)
 class Loss:
     """What the compilation relaxed (4.7) and how the tree covers it: `construct` (invariant, duration, during, oneOf,
-    output, measured, post), the term's `path` in the capability's AAS, `treatment` (relaxed, determinised)."""
+    output, measured, post, reservoir), the term's `path` in the capability's AAS, `treatment` (relaxed, determinised)."""
     aas: str
     path: str
     construct: str
@@ -273,6 +276,7 @@ class _Compiler:
         self.reading, self.envs, self.product, self.initial = reading, envs, product, initial
         self.product_steps = steps                      # goal.ProductSteps, or None: no action is a step's
         self._within: Optional[str] = None              # the requirement the action being compiled is bound to
+        self._assumed: frozenset = frozenset()          # the properties assumed sufficient (`_reservoirs`)
         self.problem = up.Problem("line")
         self.types: dict[str, object] = {}
         self.objects: dict[str, object] = {}            # IRI -> UP object
@@ -452,6 +456,9 @@ class _Compiler:
             raise Refused(f"{capability.path}: {type(term).__name__} in a condition")
         if term.op == "unchanged":
             return None
+        if term.property in self._assumed:
+            self._loss(capability, term.path, "reservoir", "relaxed", "assumed sufficient; the tree checks it before the call")
+            return up.TRUE()
         fluent, kind = self._fluent(term.property, term.operand)
         subject = subjects[term.subject.index]
         if term.property == OCCUPIED_BY and _is_element(capability.subjects[term.subject.index]):
@@ -492,6 +499,9 @@ class _Compiler:
             raise Refused(f"{capability.path}: {type(term).__name__} as an effect")
         if term.op == "measured":
             self._loss(capability, term.path, "measured", "relaxed", "the tree writes the value the call measured")
+            return
+        if term.property in self._assumed:
+            self._loss(capability, term.path, "reservoir", "relaxed", "not counted here; the tree counts what is used")
             return
         fluent, kind = self._fluent(term.property, term.operand)
         subject = subjects[term.subject.index]
@@ -654,19 +664,32 @@ class _Compiler:
 
     def _unit_parameter(self, capability, subjects: dict):
         """The action's parameter that is the unit the step is done to: its one run-time subject of a product type."""
-        from modplan.execution import model as m
-        from aas_model.types import TYPES
-        found = []
-        for i, s in enumerate(capability.subjects):
-            if isinstance(s, m.RuntimeSubject) and s.stands_for.startswith(TYPE_AAS):
-                at = s.stands_for[len(TYPE_AAS):]
-                while at and at != "Product":
-                    at = TYPES[at].parent if at in TYPES else None
-                if at == "Product":
-                    found.append(i)
+        found = [i for i, s in enumerate(capability.subjects) if _is_unit(s)]
         if len(found) != 1:
             raise Refused(f"{capability.path}: carries out a step of the product, but has {len(found)} units among its subjects")
         return subjects[found[0]]
+
+    def _reservoirs(self, capabilities: list, goal) -> frozenset:
+        """The properties the plan takes to be sufficient (D84): numbers of a resource that `capabilities` only decrease and
+        only ask a minimum of. None of them could bring more, so there is nothing to plan; whether it lasts is a question
+        about every unit of every order on that resource. With a capability that raises one among them (a refill), or where
+        the goal, an operand or another relation reads it, it is planned with like any other."""
+        from modplan.execution import model as m
+        steps = self.product_steps
+        barred = {f.property for f in fluents((goal.condition, *((steps.goal.condition, *(s.before for s in steps.steps))
+                                                                 if steps else ())), False)}
+        used = set()
+        for c in capabilities:
+            minima = [t for t in _relations((*c.pre, *c.invariant)) if t.op in ("geq", "gt")]
+            others = Counter(f.property for f in fluents(c, False))
+            others.subtract(t.property for t in minima)
+            barred |= {p for p, n in others.items() if n > 0}
+            effects = list(_every((c.start, c.during, c.end), m.Effect))
+            for e in effects:
+                (used if e.op == "decrease" else barred).add(e.property)
+            barred |= {t.property for t in (*minima, *effects)
+                       if not isinstance(t.subject, m.SubjectRef) or _is_unit(c.subjects[t.subject.index])}
+        return frozenset(used - barred)
 
     def _at_end(self, term, capability, subjects, action):
         """The condition of a Post another action brings about (5.6); None where the planner does not decide it."""
@@ -698,6 +721,7 @@ class _Compiler:
     def compile(self, capabilities: list, goal) -> Compiled:
         self._goal = goal
         disposition = self._rejected = _disposition(capabilities, goal)
+        self._assumed = self._reservoirs(capabilities, goal)
         actions = {}
         for c in capabilities:
             if c.meaning == REJECTING:
@@ -812,6 +836,40 @@ def _flat(terms):
             yield from _flat(term.terms)
         elif isinstance(term, m.Effect):
             yield term
+
+
+def _relations(terms):
+    """The relations that hold wherever ``terms`` do or may (through And and Or, never under a Not)."""
+    from modplan.execution import model as m
+    for term in terms:
+        if isinstance(term, (m.And, m.Or)):
+            yield from _relations(term.terms)
+        elif isinstance(term, m.Condition):
+            yield term
+
+
+def _every(node, kind):
+    """Every ``kind`` in ``node`` (a term of the execution model, or several), at any depth."""
+    if isinstance(node, (tuple, list)):
+        for part in node:
+            yield from _every(part, kind)
+    elif isinstance(node, kind):
+        yield node
+    elif is_dataclass(node):
+        for f in fields(node):
+            yield from _every(getattr(node, f.name), kind)
+
+
+def _is_unit(subject) -> bool:
+    """Whether a subject is the unit: a run-time subject of a product type."""
+    from modplan.execution import model as m
+    from aas_model.types import TYPES
+    if not isinstance(subject, m.RuntimeSubject) or not subject.stands_for.startswith(TYPE_AAS):
+        return False
+    at = subject.stands_for[len(TYPE_AAS):]
+    while at and at != "Product":
+        at = TYPES[at].parent if at in TYPES else None
+    return at == "Product"
 
 
 def _is_element(subject) -> bool:

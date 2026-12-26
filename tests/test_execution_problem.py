@@ -63,8 +63,10 @@ def test_what_it_relaxed_is_reported(slice_):
     reading, line, product, shuttle, *_, batch = slice_
     losses = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch).losses
     filling = [l for l in losses if "/Filling" in l.path]
-    assert {l.construct for l in filling} == {"invariant", "duration", "output", "oneOf"}
+    assert {l.construct for l in filling} == {"invariant", "duration", "output", "oneOf", "reservoir"}
     assert sum(l.construct == "invariant" for l in filling) == 4
+    # What the module has left is not planned with: enough before the call, the volume taken off, its correction by the weight.
+    assert sum(l.construct == "reservoir" for l in filling) == 3
     assert next(l for l in filling if l.construct == "oneOf").path.endswith("#OutOfTolerance")
 
 
@@ -89,6 +91,40 @@ def test_a_plan_assumes_the_outcome_the_capability_says_is_the_expected_one(slic
                 for t in c.end if isinstance(t, OneOf)).expected.id == "InTolerance"
     assert assumed("InTolerance") == assumed(None) == {"InTolerance"}
     assert assumed("OutOfTolerance") == {"OutOfTolerance"}
+
+
+def test_what_a_module_has_left_is_not_planned_with(slice_):
+    """Its stock is one module's and every order's (D84): a plan of one unit is the same whether it is full or empty. The
+    vial's own volume, which filling raises, is planned with."""
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
+    reading, line, product, shuttle, module, _, batch = slice_
+    left = (module, LAB + "MaterialAmount")
+    full, empty = (compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle, left: amount}, batch=batch)
+                   for amount in (250.0, 0.0))
+    assert full.problem == empty.problem
+    names = {f.name for f in empty.problem.fluents}
+    assert "MaterialAmount" not in names and "ContentVolume" in names
+    assert any(s.capability.path.endswith("/Filling") for s in solve(empty))
+
+
+def test_what_a_step_can_refill_is_planned_with(slice_):
+    """Told from the model, not by the property's name: with a capability that raises it among those planned with, whether
+    there is enough is the plan's again. What only the call answers (the weight in the correction) stays relaxed."""
+    from dataclasses import replace
+    from modplan.execution import model as m
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
+    reading, line, product, shuttle, module, _, batch = slice_
+    left = LAB + "MaterialAmount"
+    path = "CapabilityDescription/OfferedCapabilities/Refilling"
+    refilling = m.Capability(module, path, LAB + "Refilling", (m.FixedSubject("Module", module),), end=(
+        m.Effect(f"{path}/End", m.Fluent(f"{path}/End/Term_00", left, m.SubjectRef(0)), "increase", m.Literal("number", 100.0)),))
+    refillable = replace(reading, capabilities=(*reading.capabilities, refilling))
+    at_first = {(UNIT_KEY, LAB + "HeldBy"): shuttle, (module, left): 0.0}
+    compiled = compile_problem(refillable, line, product, at_first, batch=batch)
+    assert left in {f"{LAB}{f.name}" for f in compiled.problem.fluents}
+    assert sum(l.construct == "output" and "/Filling" in l.path for l in compiled.losses) == 2
+    steps = [s.capability.path.split("/")[-1] for s in solve(compiled)]
+    assert steps.index("Refilling") < steps.index("Filling")
 
 
 def test_no_plan_when_no_shuttle_holds_the_unit(slice_):
