@@ -50,6 +50,8 @@ THING, PLACE, INDIVIDUAL = "Thing", "Place", "Individual"
 # The capability sets a line plans with; an auxiliary one where it is done for a task (``planned_with``).
 PLANNED_SETS = ("OfferedCapabilities", "ModuleControl")
 CHANGEOVER_SET = "ChangeoverCapabilities"           # what sets the line up between orders (D85): never for a unit
+RECOVERY_SET = "RecoveryCapabilities"               # what brings the line back after a fault (D88): for a recovery only
+ON_REQUEST_SET = "OnRequestCapabilities"            # and that only where somebody asks for it
 REJECTING = f"{LAB}Rejecting"
 OCCUPIED_BY = f"{LAB}OccupiedBy"
 
@@ -136,23 +138,37 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
 def planned_with(capability) -> bool:
     """Whether the line plans with `capability`: an offered or module-control one, or an auxiliary one its resource does for
     the task it serves (it needs OccupiedBy to be a subject: a shuttle's moves, its landing). The others are a module's own
-    steps, or the executor's (stopping what failed)."""
+    steps, the executor's (stopping what failed), or what a changeover or a recovery alone uses."""
     from modplan.execution import model as m
-    sets = capability.path.split("/")
-    if len(sets) > 1 and sets[1] == CHANGEOVER_SET:
+    of = _set_of(capability)
+    if of in (CHANGEOVER_SET, RECOVERY_SET, ON_REQUEST_SET):
         return False
-    return (len(sets) > 1 and sets[1] in PLANNED_SETS) or any(
+    return of in PLANNED_SETS or any(
         isinstance(t, m.Condition) and t.property == OCCUPIED_BY and t.op == "eq" and isinstance(t.operand, m.SubjectRef)
         for t in capability.pre)
+
+
+def _set_of(capability) -> str:
+    return (capability.path.split("/") + [""])[1]
+
+
+def recovers(capabilities: Iterable, on_request: bool = False) -> list:
+    """Of ``capabilities`` those a recovery is planned with (D88): what the line plans with, what brings it back after a fault, and
+    ``on_request`` what is done only where somebody asks for it: that then takes the place of what the same resource does to the
+    same end."""
+    capabilities = list(capabilities)
+    end = lambda c: (c.aas, c.meaning, str([t.to_canonical() for t in c.end]))                       # noqa: E731
+    asked = {end(c) for c in capabilities if on_request and _set_of(c) == ON_REQUEST_SET}
+    return [c for c in capabilities if (planned_with(c) or _set_of(c) == RECOVERY_SET) and end(c) not in asked
+            or on_request and _set_of(c) == ON_REQUEST_SET]
 
 
 def sets_up(capabilities: Iterable) -> list:
     """Of ``capabilities`` those a changeover is planned with (D85): what sets the line up between orders, and that whoever does it
     accepts and leaves the task (their module control)."""
     capabilities = list(capabilities)
-    of = lambda c: (c.path.split("/") + [""])[1]                                                     # noqa: E731
-    who = {c.aas for c in capabilities if of(c) == CHANGEOVER_SET}
-    return [c for c in capabilities if of(c) == CHANGEOVER_SET or (c.aas in who and of(c) == "ModuleControl")]
+    who = {c.aas for c in capabilities if _set_of(c) == CHANGEOVER_SET}
+    return [c for c in capabilities if _set_of(c) == CHANGEOVER_SET or (c.aas in who and _set_of(c) == "ModuleControl")]
 
 
 def element_at(envs: list[dict], identity: str) -> Optional[dict]:
