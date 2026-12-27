@@ -258,14 +258,14 @@ def test_one_capability_for_two_steps_uses_each_steps_requirement(setting):
 
 @pytest.fixture(scope="module")
 def whole(whole_line):
-    """The whole line on the finished goal (D57): the unit starts in the supply nest holding the product's material, ends
+    """The whole line on the finished goal (D57): the unit starts in the nest the loading module takes its vials from, ends
     delivered with every step's Post, or rejected."""
     from modplan.execution import read
-    from pddl_planner.execution.goal import product_steps, supply_nest
+    from pddl_planner.execution.goal import product_steps, start
     from pddl_planner.execution.problem import UNIT_KEY
     reading = read(merged(whole_line))
     product = by_id_short(whole_line, "Vial2mL")
-    return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): supply_nest(reading, product)},
+    return (reading, whole_line, product, {(UNIT_KEY, LAB + "HeldBy"): start(reading)},
             product_steps(reading, product, delivered=True))
 
 
@@ -324,25 +324,19 @@ def test_the_whole_lines_plan_is_flat_and_orders_the_steps(whole):
     assert graph.before(s("Capping"), s("Inspection"))
 
 
-def test_a_finished_unit_is_delivered_and_starts_in_the_supply_nest_holding_its_material(whole_line):
-    """D57: no order names a nest. "Finished" is (every Post and delivered) or rejected; the unit starts in the supply nest
-    whose material the product's bill of material names, and none fits where no supply nest holds it."""
-    import copy
+def test_a_finished_unit_is_delivered_and_starts_where_a_vial_is_taken_from_for_it(whole_line):
+    """D57: no order names a nest. "Finished" is (every Post and delivered) or rejected. D89: the unit starts in the nest the loading
+    module takes a vial from, whatever it is loaded with now; without a module that takes one in, nowhere."""
     from modplan.execution import read
-    from pddl_planner.execution.goal import materials, product_goal, supply_nest, supply_nests
+    from pddl_planner.execution.goal import materials, product_goal, start
     from pddl_planner.execution.sequence import Unsupported
     reading = read(merged(whole_line))
     product = by_id_short(whole_line, "Vial2mL")
     assert {m.rsplit("/", 1)[-1] for m in materials(product)} == {"Vial2R", "DemoLiquid", "RubberStopper13", "CrimpCap13"}
-    assert {n.rsplit("/", 1)[-1] for n in supply_nests(reading)} == {"InputNest"}
-    assert supply_nest(reading, product).endswith("/InputNest")
-    other = copy.deepcopy(product)
-    for submodel in other["submodels"]:
-        for element in submodel.get("submodelElements") or ():
-            for child in element.get("statements") or ():
-                child.pop("globalAssetId", None)
-    with pytest.raises(Unsupported, match="no supply nest holds a material"):
-        supply_nest(reading, other)
+    assert start(reading).endswith("/InputNest") and start(reading, {start(reading).replace("InputNest", "LoadingModule")}) == start(reading)
+    without = read(merged([e for e in whole_line if e["assetAdministrationShells"][0]["idShort"] != "LoadingModule"]))
+    with pytest.raises(Unsupported, match="nowhere to start"):
+        start(without)
     goal = product_goal(reading, product, delivered=True)
     (either,) = goal.condition
     good, rejected = either.terms

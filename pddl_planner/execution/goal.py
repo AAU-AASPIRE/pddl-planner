@@ -8,13 +8,13 @@ earlier one (partial, then full stoppering): the goal is the state the Posts rea
 
 With ``delivered`` (plan D57) "finished" also says the unit left the line: (the Posts and delivered, which only the
 unloading module's Unloading into one of its delivery nests makes true) or rejected (which only Rejecting, into a rejection
-nest, does). No order names a nest: the modules own theirs, and a unit starts in the supply nest that holds the material
-the product's bill of material names (``supply_nest(reading, product)``).
+nest, does). No order names a nest: the modules own theirs, and a unit starts where the capability takes it from that makes it of
+a piece of what its resource is loaded with (``start(reading)``, D89).
 
     goal = product_goal(reading, product)                       # the whole Bill of Process
     goal = product_goal(reading, product, steps={"Filling"})    # only these steps (the filling slice)
     goal = product_goal(reading, product, delivered=True)
-    initial = {(UNIT_KEY, LAB + "HeldBy"): supply_nest(reading, product)}
+    initial = {(UNIT_KEY, LAB + "HeldBy"): start(reading)}
     compiled = compile_problem(reading, line, product, initial, goal=goal)
 """
 from __future__ import annotations
@@ -27,9 +27,6 @@ from .sequence import Precedence, Unsupported, precedence
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 REJECTED = LAB + "Rejected"
 DELIVERED = LAB + "Delivered"
-NEST_PURPOSE = LAB + "NestPurpose"
-MATERIAL = LAB + "Material"
-SUPPLY = LAB + "Supply"
 
 
 def materials(product: dict) -> set[str]:
@@ -49,24 +46,17 @@ def materials(product: dict) -> set[str]:
     return found
 
 
-def supply_nests(reading) -> dict[str, Optional[str]]:
-    """The line's supply nests (NestPurpose Supply, asserted), each with the material it holds (its Material, or None)."""
-    initial = {(k.aas, k.property): k.initial.value for k in reading.knowledge if k.initial is not None}
-    return {aas: initial.get((aas, MATERIAL)) for (aas, prop), value in initial.items()
-            if prop == NEST_PURPOSE and value == SUPPLY}
-
-
-def supply_nest(reading, product: dict) -> str:
-    """The supply nest a unit of ``product`` starts in: the one that holds a material the product's bill of material names
-    (plan D57: the module owns its nests, the order names none). Refused where no supply nest holds one, or more than
-    one does (which one is then the scheduler's, not yet chosen)."""
-    named = materials(product)
-    fitting = sorted(n for n, m in supply_nests(reading).items() if m in named)
-    if len(fitting) != 1:
-        held = ", ".join(f"{n.rsplit('/', 1)[-1]}: {m or 'nothing'}" for n, m in sorted(supply_nests(reading).items()))
-        raise Unsupported(f"{'no' if not fitting else 'more than one'} supply nest holds a material of the product's bill of "
-                          f"material ({', '.join(sorted(named)) or 'none named'}); the supply nests hold {held or 'nothing'}")
-    return fitting[0]
+def start(reading, among: Optional[Iterable[str]] = None) -> str:
+    """What a unit is held by before the line has it (modplan's ``starts``, D89), of what the resources ``among`` take in where they are
+    given. Refused where nothing takes a unit in, or where it can start in more than one place (which one is then the scheduler's,
+    not yet chosen). Whether what is there is the product's is asked when the order is released."""
+    from modplan.execution import starts
+    found = starts(reading, among)
+    if len(found) != 1:
+        raise Unsupported("a unit has nowhere to start: no capability uses up a piece of what its resource is loaded with and hands the "
+                          "unit on from a place the line has" if not found else
+                          f"a unit can start in more than one place: {', '.join(f.rsplit('/', 1)[-1] for f in found)}")
+    return found[0]
 
 
 def _post_of(reading, product: dict, keys: tuple[tuple[str, str], ...], node: str):
@@ -191,4 +181,4 @@ def product_goal(reading, product: dict, others: Iterable[dict] = (), steps: Opt
     return product_steps(reading, product, others, steps, delivered).goal
 
 
-__all__ = ["ProductSteps", "StepPlan", "materials", "product_goal", "product_steps", "supply_nest", "supply_nests"]
+__all__ = ["ProductSteps", "StepPlan", "materials", "product_goal", "product_steps", "start"]

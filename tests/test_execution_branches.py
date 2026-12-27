@@ -17,12 +17,12 @@ pytestmark = pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP need
 @pytest.fixture(scope="module")
 def slice_problem(whole_line):
     from modplan.execution import read
-    from pddl_planner.execution.goal import product_steps, supply_nest
+    from pddl_planner.execution.goal import product_steps, start
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem
     line = whole_line
     reading = read(merged(line))
     product = by_id_short(line, "Vial2mL")
-    source = supply_nest(reading, product)
+    source = start(reading)
     steps = product_steps(reading, product, delivered=True)
     compile_with = lambda assume: compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source},  # noqa: E731
                                                   steps=steps, assume=assume)
