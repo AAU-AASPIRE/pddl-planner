@@ -183,7 +183,7 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
     planned where it may happen (D58)."""
     from modplan.execution import model as m
     from unified_planning.engines.sequential_simulator import UPSequentialSimulator
-    from .problem import cheapest
+    from .problem import assumed_at, cheapest
 
     def solved(compiled):
         return held_briefly(compiled, solve_plan(cheapest(compiled), engine))
@@ -204,7 +204,7 @@ def plan_branches(compile_with, engine: str = "enhsp-opt", depth: int = 3) -> li
             if len(oneofs) > 1:
                 raise Refused(f"{info.capability.path}: several OneOfs; their continuations are not yet planned")
             for outcome in (o for o in oneofs[0].outcomes if o.id != info.outcome.id):
-                assume = {**segment.assume, oneofs[0].path: outcome.id}
+                assume = {**segment.assume, assumed_at(oneofs[0], info.step): outcome.id}
                 compiled = compile_with(assume)
                 problem, prefix = compiled.problem, [*segment.prefix, *actions[:i + 1]]
                 simulator = UPSequentialSimulator(problem)

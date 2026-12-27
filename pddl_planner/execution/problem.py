@@ -113,7 +113,7 @@ class Step:
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
                     capabilities: Iterable | None = None, batch: Optional[str] = None,
                     formalism: str = PDDL21_NUMERIC, goal=None, steps=None,
-                    assume: Mapping[str, str] | None = None) -> Compiled:
+                    assume: Mapping[str, str] | None = None, fits=None) -> Compiled:
     """The problem of making one unit of `product` (its type AAS environment) reach the goal of `reading` with the
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
@@ -122,8 +122,9 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     plan to instead of the reading's (`goal.product_goal`: the one the product's steps give, plan D49). `steps`: the
     product's steps (`goal.product_steps`, plan D49 (2)): a capability that carries out a step becomes one action per step it
     carries out, its requirement subjects bound to that step's requirement and needing the Posts of the steps right before it;
-    the goal, unless `goal` is given, is theirs. `assume`: PDDL21_NUMERIC, the outcome a OneOf is determinised to
-    instead of its nominal one, OneOf path -> outcome id (D58: the problem a continuation is planned in)."""
+    the goal, unless `goal` is given, is theirs. `assume`: PDDL21_NUMERIC, the outcome a OneOf (its path, or ``assumed_at`` for one step) is determinised to
+    instead of its nominal one, OneOf path -> outcome id (D58: the problem a continuation is planned in). `fits`: whether a
+    capability may carry out a step (its NodeId): it may meet one step of a kind and not another (D91)."""
     if formalism != PDDL21_NUMERIC:
         raise Refused(f"{formalism}: no such formalism")
     if goal is None and steps is not None:
@@ -131,8 +132,14 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     goals = [goal] if goal is not None else [g for g in reading.goals if batch in (None, g.aas)]
     if len(goals) != 1:
         raise Refused(f"{len(goals)} goals{'' if batch else ' and no batch named'}: the problem needs one")
-    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps, dict(assume or {})).compile(
+    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps, dict(assume or {}), fits).compile(
         list(capabilities) if capabilities is not None else [c for c in reading.capabilities if planned_with(c)], goals[0])
+
+
+def assumed_at(one_of, node: Optional[str]) -> str:
+    """What ``assume`` names an outcome's OneOf by where a step of the product is carried out: the same module may do two of them
+    (two fillings), and the plan after the one failed is not the plan after the other (D91)."""
+    return f"{one_of.path}@{node}" if node else one_of.path
 
 
 def planned_with(capability) -> bool:
@@ -190,8 +197,18 @@ def element_at(envs: list[dict], identity: str) -> Optional[dict]:
     return None
 
 
+def stated(element: dict):
+    """What a Property or a Range states: a number, (min, max), a boolean, or the text of any other type (an ``xs:anyURI``: what it names)."""
+    if element.get("modelType") == "Range":
+        return (float(element["min"]), float(element["max"]))
+    kind, value = (element.get("valueType") or "xs:string").removeprefix("xs:"), element["value"]
+    if kind == "boolean":
+        return str(value).lower() in ("true", "1")
+    return str(value) if kind in ("anyURI", "string") else float(value)
+
+
 def requirement(product: dict, meaning: str, capability_meaning: Optional[str] = None, within: Optional[str] = None) -> tuple:
-    """The product's requirement with `meaning` (a number, or (min, max) for a range) and the idShort path of its
+    """The product's requirement with `meaning` (``stated``: a number, (min, max) for a range, a boolean, a text) and the idShort path of its
     element (from the submodel's idShort); the one in the required capability at `within` (its idShort path, a step's) first,
     then the required capability with the capability's meaning."""
     found = []
@@ -210,9 +227,7 @@ def requirement(product: dict, meaning: str, capability_meaning: Optional[str] =
     if not found:
         raise Refused(f"the product states no {meaning}")
     _, value, path = sorted(found, key=lambda f: f[0])[0]
-    if value.get("modelType") == "Range":
-        return (float(value["min"]), float(value["max"])), path
-    return float(value["value"]), path
+    return stated(value), path
 
 
 def nominal_cost(capability) -> float:
@@ -300,14 +315,16 @@ def _elements(node: dict, path: tuple = ()):
 
 class _Compiler:
     def __init__(self, reading, envs: list[dict], product: dict, initial: dict, formalism: str = PDDL21_NUMERIC, steps=None,
-                 assume: Optional[dict] = None):
+                 assume: Optional[dict] = None, fits=None):
         from unified_planning import shortcuts as up
         self.up = up
-        self.assume = assume or {}                       # OneOf path -> the outcome id it is determinised to
+        self.assume = assume or {}                       # OneOf (``assumed_at``) -> the outcome id it is determinised to
         self.formalism = formalism
+        self.fits = fits or (lambda capability, node: True)
         self.reading, self.envs, self.product, self.initial = reading, envs, product, initial
         self.product_steps = steps                      # goal.ProductSteps, or None: no action is a step's
         self._within: Optional[str] = None              # the requirement the action being compiled is bound to
+        self._node: Optional[str] = None                # and the product's step it carries out
         self._assumed: frozenset = frozenset()          # the properties assumed sufficient (`_reservoirs`)
         self.problem = up.Problem("line")
         self.types: dict[str, object] = {}
@@ -434,11 +451,16 @@ class _Compiler:
         if isinstance(operand, m.SubjectRef):
             subject = capability.subjects[operand.index]
             if isinstance(subject, m.RequirementSubject):
-                return self._requirement(subject.meaning, getattr(capability, "meaning", None))
+                value = self._requirement(subject.meaning, getattr(capability, "meaning", None))
+                return self._named(value) if isinstance(value, str) else value
             return subjects[operand.index]
         if isinstance(operand, m.Element):
             identity = self._identity(operand.path, capability.aas)
             if not numeric:
+                element = self._element(identity) or {}
+                if element.get("modelType") == "Property":      # its value: a boolean, or what it names (D91)
+                    value = stated(element)
+                    return self._named(value) if isinstance(value, str) else value
                 return self._fixed(identity)
             element = self._element(identity)
             if element is None or element.get("value") in (None, ""):
@@ -462,6 +484,22 @@ class _Compiler:
                 if isinstance(argument, m.Parameter) and argument.output:
                     raise _RunTime(f"{argument.variable}: what the call answers")
         raise Refused(f"{capability.path}: {type(operand).__name__} operand")
+
+    def _named(self, iri: str):
+        """The object a reference value names: an AAS of the line, an individual, or an element (an entry of the product's bill of
+        material, ``lab:Component``): what is no place of the line is an individual to the planner."""
+        if iri in self.objects:
+            return self.objects[iri]
+        if "#" not in iri:
+            return self._fixed(iri) if self._env(iri) is not None else self._individual(iri)
+        held, parts = split_identity(iri)
+        return self._object(iri, _local(held.split("/submodels")[0]) + "_" + parts[-1], self._type(INDIVIDUAL))
+
+    def _is_set(self, prop: str) -> bool:
+        """Whether a property is a set of values (what is in a unit): its Knowledge says so, or the vocabulary."""
+        from aas_model.state_vocabulary import STATE_PROPERTIES
+        k = self.knowledge.get(prop)
+        return (k.cardinality if k is not None and k.cardinality else STATE_PROPERTIES.get(prop, ("", ""))[1]) == "set"
 
     def _identity(self, path: str, aas: str) -> str:
         if "#" in path:
@@ -505,9 +543,9 @@ class _Compiler:
             self.places_occupied = True
         if kind == "object":
             value = self._value(term.operand, capability, subjects, numeric=False)
-            if term.op == "eq":
+            if term.op == ("in" if self._is_set(term.property) else "eq"):
                 return fluent(subject, value)
-            if term.op == "neq":
+            if term.op == ("notin" if self._is_set(term.property) else "neq"):
                 return up.Not(fluent(subject, value))
             raise Refused(f"{term.path}: {term.op} on an object value")
         value = self._value(term.operand, capability, subjects, numeric=kind == "number")
@@ -609,7 +647,10 @@ class _Compiler:
         try:
             if kind == "object":
                 value = self.nothing if term.op == "clear" else self._value(term.operand, capability, subjects, numeric=False)
-                if term.op not in ("assign", "clear"):
+                if term.op in ("add", "remove") and self._is_set(term.property):      # one value of the set; the others stay
+                    action.add_effect(fluent(subject, value), term.op == "add")
+                    return
+                if term.op not in ("assign", "clear") or self._is_set(term.property):
                     raise Refused(f"{term.path}: {term.op} on an object value")
                 old = olds[(term.property, term.subject.index)]   # the old value, a hidden parameter
                 # the old value goes only when it is another: deleting and adding one atom would drop the add
@@ -646,7 +687,7 @@ class _Compiler:
         up = self.up
         name = _name(f"{_local(capability.aas)}_{capability.path.split('/')[-1]}" + (f"_for_{step.node}" if several else "")
                      + suffix)
-        self._within = step.requirement.path if step else None
+        self._within, self._node = (step.requirement.path, step.node) if step else (None, None)
         params, subjects = [], {}
         for i, s in enumerate(capability.subjects):
             if isinstance(s, m.RuntimeSubject):
@@ -717,7 +758,7 @@ class _Compiler:
                 condition = self._condition(term, _GoalScope(scope), {0: unit}, action)
                 if condition is not None:
                     action.add_precondition(condition)
-        self._within = None
+        self._within = self._node = None
         self.problem.add_action(action)
         return name, ActionInfo(capability, tuple(params), outcome,
                                 step.node if step else None, step.requirement.path if step else None,
@@ -746,8 +787,9 @@ class _Compiler:
         (3)). Where it says none, the first (the outcomes are in idShort order) that leaves no value the product's goal
         rejects (D49 (4): a Failed inspection is not planned for, though it sorts first)."""
         from modplan.execution import model as m
-        if one_of.path in self.assume:
-            return next(o for o in one_of.outcomes if o.id == self.assume[one_of.path])
+        assumed = self.assume.get(assumed_at(one_of, self._node), self.assume.get(one_of.path))
+        if assumed is not None:
+            return next(o for o in one_of.outcomes if o.id == assumed)
         if one_of.expected is not None:
             return one_of.expected
         rejected = {(t.property, t.operand.value) for t in self._rejected}
@@ -860,7 +902,7 @@ class _Compiler:
                     actions[name] = info
                 continue
             serving = self.product_steps.serving(c.meaning) if self.product_steps else []
-            for step in serving or [None]:
+            for step in [s for s in serving if self.fits(c, s.node)] if serving else [None]:
                 name, info = self._action(c, step, len(serving) > 1)
                 actions[name] = info
         self._passive(capabilities)
@@ -934,7 +976,7 @@ class _Compiler:
         values.update(self.initial)
         values.update({(iri, OCCUPIED_BY): values[aas, OCCUPIED_BY] for iri, aas in owners.items() if (aas, OCCUPIED_BY) in values})
         for prop, (fluent, kind) in self.fluents.items():
-            if kind != "object":
+            if kind != "object" or self._is_set(prop):      # a set with nothing in it has no value to say so
                 continue
             given = {s for (s, p) in values if p == prop}
             for iri, obj in self.objects.items():
@@ -945,7 +987,10 @@ class _Compiler:
                 continue
             fluent, kind = self.fluents[prop]
             obj = self.objects[subject]
-            if kind == "object":
+            if kind == "object" and self._is_set(prop):
+                for one in value if isinstance(value, (list, tuple, set, frozenset)) else [value] if value is not None else []:
+                    set_(fluent(obj, self._named(one)), True)
+            elif kind == "object":
                 target = self.nothing if value is None else (self.objects.get(value) or self._individual(value))
                 set_(fluent(obj, target), True)
             elif value is not None:
@@ -1082,4 +1127,4 @@ class _GoalScope:
 
 
 __all__ = ["ActionInfo", "Compiled", "Loss", "PDDL21_NUMERIC", "Refused", "Step", "TASK", "TASK_KEY", "UNIT", "UNIT_KEY",
-           "compile_problem", "element_at", "planned_with", "requirement", "sets_up", "solve", "step_of"]
+           "assumed_at", "compile_problem", "element_at", "planned_with", "requirement", "sets_up", "solve", "stated", "step_of"]

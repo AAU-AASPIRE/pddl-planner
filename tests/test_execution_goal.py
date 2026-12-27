@@ -1,5 +1,5 @@
 """The goal a product's steps give (plan D49): the Posts of its required capabilities in the Production Sequence's order, or
-the unit rejected. On Filling alone it is the batch's hand-written goal without Weighed, and plans the same."""
+the unit rejected. On Filling alone it is the batch's hand-written goal without Weighed and with what the step puts in, and plans the same."""
 from __future__ import annotations
 
 import shutil
@@ -35,7 +35,8 @@ def test_the_vials_goal_is_every_steps_post_in_order_or_rejected(setting):
     reading, _, product, _, _ = setting
     goal = product_goal(reading, product)
     assert [p for p, _ in _good(goal)] == [
-        "ContentVolume", "FillResult", "Stoppered", "Capped", "Inspected", "InspectionResult"]
+        "ContentVolume", "Incorporated", "FillResult", "Stoppered", "Incorporated", "Closed", "Capped", "Incorporated",
+        "Inspected", "InspectionResult"]
     assert goal.aas == product["assetAdministrationShells"][0]["id"]
 
 
@@ -51,7 +52,9 @@ def test_on_filling_alone_it_is_the_batchs_goal_without_weighed(setting):
     own = {"element": f"{capabilities}#RequiredCapabilities.Filling.PropertySet.FillVolume.Value"}
     composed_terms = [(p, own if v == {"element": "CapabilityDescription/RequiredCapabilities/Filling/PropertySet/FillVolume/Value"}
                        else v) for p, v in _good(composed)]
-    assert [x for x in by_hand if x[0] != "Weighed"] == composed_terms
+    # What is in the vial (D91) is only the steps' to say: the batch's goal was written by hand and names what is measured.
+    assert [x for x in by_hand if x[0] != "Weighed"] == [x for x in composed_terms if x[0] != "Incorporated"]
+    assert [p for p, _ in composed_terms].count("Incorporated") == 1
 
 
 def test_a_later_post_on_the_same_property_replaces_the_earlier(setting):

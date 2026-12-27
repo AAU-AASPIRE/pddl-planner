@@ -135,9 +135,10 @@ def test_no_plan_when_no_shuttle_holds_the_unit(slice_):
 
 
 def test_the_requirement_is_the_products(slice_):
-    """Filling adds the volume the vial requires (2 mL), so a unit holding 2 mL already is refused by Pre."""
+    """Filling leaves the volume the vial requires (2 mL) and puts in the entry of its bill of material the step names."""
     from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
     reading, line, product, shuttle, *_, batch = slice_
     compiled = compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): shuttle}, batch=batch)
     fill = next(a for a in compiled.problem.actions if a.name.endswith("_Filling"))
-    assert "ContentVolume(unit_being_filled) += 2" in str(fill)
+    assert "ContentVolume(unit_being_filled) := 2" in str(fill)
+    assert "Incorporated(unit_being_filled" in str(fill)

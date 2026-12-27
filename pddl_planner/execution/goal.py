@@ -79,10 +79,13 @@ def _in_order(order: Precedence) -> list[str]:
 
 
 def _key(term) -> tuple:
-    """What a later Post replaces: a relation on the same property of the same subject; any other term only itself."""
+    """What a later Post replaces: a relation on the same property of the same subject; of a property that is a set (what is in the
+    unit) only what says the same of the same value, as the others stay in it; any other term only itself."""
+    from aas_model.state_vocabulary import STATE_PROPERTIES
     fluent = getattr(term, "fluent", None)
     if fluent is not None and fluent.property and fluent.subject is not None:
-        return ("fluent", fluent.property, fluent.subject.to_canonical().get("subject"))
+        value = str(term.operand.to_canonical()) if STATE_PROPERTIES.get(fluent.property, ("", ""))[1] == "set" else None
+        return ("fluent", fluent.property, fluent.subject.to_canonical().get("subject"), value)
     return ("term", id(term))
 
 
