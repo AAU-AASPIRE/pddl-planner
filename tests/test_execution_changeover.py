@@ -127,6 +127,6 @@ def test_an_orders_unit_is_never_planned_with_what_sets_the_line_up(changing):
     from pddl_planner.execution.problem import planned_with, sets_up
     capabilities = read(merged(changing)).capabilities
     names = lambda found: {c.path.rsplit("/", 1)[-1] for c in found}                                 # noqa: E731
-    setting = {"MountModule", "DismountModule", "Replenish", "RemoveMaterial"}
+    setting = {"MountModule", "DismountModule", "Replenish", "RemoveMaterial", "EmptyNest"}
     assert names(sets_up(capabilities)) == setting | {"Occupying", "Releasing"}
     assert not setting & names(c for c in capabilities if planned_with(c))
