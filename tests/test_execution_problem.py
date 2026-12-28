@@ -107,6 +107,30 @@ def test_what_a_module_has_left_is_not_planned_with(slice_):
     assert any(s.capability.path.endswith("/Filling") for s in solve(empty))
 
 
+def test_whether_a_nest_has_room_is_not_planned_with_unless_a_step_empties_it(slice_):
+    """The other way round (D92): what is only counted up and only asked a maximum of."""
+    from dataclasses import replace
+    from modplan.execution import model as m
+    from pddl_planner.execution.problem import UNIT_KEY, compile_problem, solve
+    reading, line, product, shuttle, module, _, batch = slice_
+    taken, at = LAB + "PlacesTaken", lambda c, n: m.Fluent(f"{c.path}/{n}", taken, m.SubjectRef(next(
+        i for i, s in enumerate(c.subjects) if isinstance(s, m.FixedSubject) and s.target == module)))
+    filling = next(c for c in reading.capabilities if c.path.endswith("/OfferedCapabilities/Filling"))
+    counted = replace(filling, pre=(*filling.pre, m.Condition(f"{filling.path}/Pre/Room", at(filling, "Pre/Room/Term_00"), "lt", m.Literal("number", 25.0))),
+                      start=(*filling.start, m.Effect(f"{filling.path}/Start/Room", at(filling, "Start/Room/Term_00"), "increase", m.Literal("number", 1.0))))
+    path = "CapabilityDescription/OfferedCapabilities/Emptying"
+    emptying = m.Capability(module, path, LAB + "Emptying", (m.FixedSubject("Module", module),), end=(
+        m.Effect(f"{path}/End", m.Fluent(f"{path}/End/Term_00", taken, m.SubjectRef(0)), "assign", m.Literal("number", 0.0)),))
+    others = tuple(c for c in reading.capabilities if c is not filling)
+    full = {(UNIT_KEY, LAB + "HeldBy"): shuttle, (module, taken): 25.0}
+    compiled = compile_problem(replace(reading, capabilities=(*others, counted)), line, product, full, batch=batch)
+    assert "PlacesTaken" not in {f.name for f in compiled.problem.fluents}
+    assert any(s.capability.path.endswith("/Filling") for s in solve(compiled))
+    steps = [s.capability.path.split("/")[-1] for s in solve(compile_problem(
+        replace(reading, capabilities=(*others, counted, emptying)), line, product, full, batch=batch))]
+    assert steps.index("Emptying") < steps.index("Filling")
+
+
 def test_what_a_step_can_refill_is_planned_with(slice_):
     """Told from the model, not by the property's name: with a capability that raises it among those planned with, whether
     there is enough is the plan's again. What only the call answers (the weight in the correction) stays relaxed."""

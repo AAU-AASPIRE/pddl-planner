@@ -838,25 +838,29 @@ class _Compiler:
 
     def _reservoirs(self, capabilities: list, goal) -> frozenset:
         """The properties the plan takes to be sufficient (D84): numbers of a resource that `capabilities` only decrease and
-        only ask a minimum of. None of them could bring more, so there is nothing to plan; whether it lasts is a question
-        about every unit of every order on that resource. With a capability that raises one among them (a refill), or where
+        only ask a minimum of, or only increase and only ask a maximum of (the places taken of a nest, D92). None of them could
+        bring more, or make room, so there is nothing to plan; whether it lasts is a question about every unit of every order on
+        that resource. With a capability that does the opposite among them (a refill, the nest emptied), or where
         the goal, an operand or another relation reads it, it is planned with like any other."""
         from modplan.execution import model as m
         steps = self.product_steps
         barred = {f.property for f in fluents((goal.condition, *((steps.goal.condition, *(s.before for s in steps.steps))
                                                                  if steps else ())), False)}
-        used = set()
+        used, asked = {"decrease": set(), "increase": set()}, {"decrease": set(), "increase": set()}
         for c in capabilities:
-            minima = [t for t in _relations((*c.pre, *c.invariant)) if t.op in ("geq", "gt")]
+            bounds = [t for t in _relations((*c.pre, *c.invariant)) if t.op in ("geq", "gt", "leq", "lt")]
+            for t in bounds:
+                asked["decrease" if t.op in ("geq", "gt") else "increase"].add(t.property)
             others = Counter(f.property for f in fluents(c, False))
-            others.subtract(t.property for t in minima)
+            others.subtract(t.property for t in bounds)
             barred |= {p for p, n in others.items() if n > 0}
             effects = list(_every((c.start, c.during, c.end), m.Effect))
             for e in effects:
-                (used if e.op == "decrease" else barred).add(e.property)
-            barred |= {t.property for t in (*minima, *effects)
+                used.get(e.op, barred).add(e.property)
+            barred |= {t.property for t in (*bounds, *effects)
                        if not isinstance(t.subject, m.SubjectRef) or _is_unit(c.subjects[t.subject.index])}
-        return frozenset(used - barred)
+        down, up = ((used[one] - used[other]) - asked[other] for one, other in (("decrease", "increase"), ("increase", "decrease")))
+        return frozenset((down | up) - barred)
 
     def _at_end(self, term, capability, subjects, action):
         """The condition of a Post another action brings about (5.6); None where the planner does not decide it."""
