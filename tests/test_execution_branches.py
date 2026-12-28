@@ -24,9 +24,14 @@ def slice_problem(whole_line):
     product = by_id_short(line, "Vial2mL")
     source = start(reading)
     steps = product_steps(reading, product, delivered=True)
-    compile_with = lambda assume: compile_problem(reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source},  # noqa: E731
-                                                  steps=steps, assume=assume)
+    compile_with = lambda assume, claims=None: compile_problem(  # noqa: E731
+        reading, line, product, {(UNIT_KEY, LAB + "HeldBy"): source}, steps=steps, assume=assume, claims=claims)
     return compile_with, reading, line
+
+
+def claimed(slice_problem):
+    """The same with the claims in the plan, as a task's has them (a recovery's, a changeover's; a unit's has none, D93)."""
+    return lambda assume: slice_problem[0](assume, claims=True)
 
 
 def test_the_cheapest_problem_costs_each_action_its_nominal_duration(slice_problem):
@@ -43,7 +48,7 @@ def test_a_module_is_occupied_right_before_the_move_in_and_released_right_after_
     """Since 18 Dec: no two shuttles head for one point, so a module is held until the unit has left its place."""
     from pddl_planner.execution.export import held_briefly, solve_plan
     from pddl_planner.execution.problem import cheapest
-    compiled = slice_problem[0]({})
+    compiled = claimed(slice_problem)({})
     names = [a.action.name for a in held_briefly(compiled, solve_plan(cheapest(compiled), "enhsp-opt")).actions]
     filling = names.index("FillingModule_Filling")
     moves = [i for i, name in enumerate(names) if name == "PlanarShuttle1_MoveToPosition"]
@@ -68,8 +73,8 @@ def test_the_outcome_the_plan_did_not_assume_is_planned_on_and_guards_its_own_ed
 
 def test_each_branch_has_its_own_steps_to_its_end(slice_problem):
     """The graph branches as it was planned (D77 (1), 26 Dec): a fill out of tolerance and a failed inspection each reject the
-    unit by a Rejecting of their own, and each way off the line releases the shuttle. No process is reached on two outcomes of
-    one step, so none states a Join."""
+    unit by a Rejecting of their own. No process is reached on two outcomes of one step, so none states a Join. When each resource
+    is occupied the graph does not say (D93)."""
     from collections import Counter
     from pddl_planner.execution.export import export_branches, plan_branches
     compile_with, reading, line = slice_problem
@@ -79,13 +84,10 @@ def test_each_branch_has_its_own_steps_to_its_end(slice_problem):
     into: dict[str, set] = {}
     for e in result.graph.edges:
         into.setdefault(name(e.second), set()).add(name(e.first))
-    held = Counter(name(p).split("_")[0] for p in result.graph.processes)
-    assert held["Rejecting"] == 2 and held["Unloading"] == 1
-    ends = {n for n in into if n.startswith("Releasing_PlanarShuttle1")}
-    assert sorted(first for n in ends for first in into[n]) == ["Rejecting", "Rejecting_2", "Unloading"] and len(ends) == 3
-    leaving = {n: {r for r, firsts in into.items() if n in firsts and r.startswith("Releasing")}
-               for n in into["Rejecting"] | into["Rejecting_2"] if n.startswith("MoveToPosition")}
-    assert sorted(r.split("_")[1] for (r,) in leaving.values()) == ["FillingModule", "InspectionModule"]
+    made = Counter(name(p).split("_")[0] for p in result.graph.processes)
+    assert made["Rejecting"] == 2 and made["Unloading"] == 1 and not {"Occupying", "Releasing"} & set(made)
+    before = {n for firsts in into.values() for n in firsts}
+    assert {name(p) for p in result.graph.processes} - before == {"Rejecting", "Rejecting_2", "Unloading"}
     assert {p.join for p in result.graph.processes.values()} == {None}
 
     def reached(step: str, outcome: str) -> set:
@@ -107,8 +109,8 @@ def test_a_claim_runs_beside_the_operation_before_it_and_a_release_beside_the_mo
     operation does (Capping's claim while the shuttle levitates from Stoppering, D81), still before the move into its place; a module is
     released once the shuttle has set off from it (D86)."""
     from pddl_planner.execution.export import export_branches, plan_branches
-    compile_with, reading, line = slice_problem
-    result = export_branches(plan_branches(compile_with), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
+    _, reading, line = slice_problem
+    result = export_branches(plan_branches(claimed(slice_problem)), line, reading, by_id_short(line, "Vial2mLFillingSlice"))
     name = lambda path: path.rsplit("/", 1)[-1]                          # noqa: E731
     edges = {(name(e.first), name(e.second)) for e in result.graph.edges}
     after: dict[str, set] = {}

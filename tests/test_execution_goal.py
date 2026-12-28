@@ -130,12 +130,12 @@ def _stoppering(setting):
         end=(m.Effect(path + "/End0", m.Fluent(path + "/End0/F", LAB + "Stoppered", unit), "assign", m.Literal("boolean", True)),))
 
 
-def _with_steps(setting, chosen, formalism, extra=(), delivered=False):
+def _with_steps(setting, chosen, formalism, extra=(), delivered=False, claims=None):
     from pddl_planner.execution.goal import product_steps
     from pddl_planner.execution.problem import compile_problem, planned_with
     reading, line, product, initial, batch = setting
     capabilities = [c for c in reading.capabilities if planned_with(c)] + list(extra)
-    return compile_problem(reading, line, product, initial, capabilities=capabilities, formalism=formalism,
+    return compile_problem(reading, line, product, initial, capabilities=capabilities, formalism=formalism, claims=claims,
                            steps=product_steps(reading, product, steps=chosen, delivered=delivered))
 
 
@@ -160,7 +160,7 @@ def test_on_filling_alone_the_steps_plan_as_the_batchs_goal_does(setting):
     from pddl_planner.execution.export import solve_plan
     from pddl_planner.execution.problem import PDDL21_NUMERIC
     by_batch = [a.action.name for a in solve_plan(_compiled(setting, None, PDDL21_NUMERIC)).actions]
-    by_steps = [a.action.name for a in solve_plan(_with_steps(setting, {"Filling"}, PDDL21_NUMERIC)).actions]
+    by_steps = [a.action.name for a in solve_plan(_with_steps(setting, {"Filling"}, PDDL21_NUMERIC, claims=True)).actions]
     assert sorted(by_batch) == sorted(by_steps)         # the same actions; independent ones in the search's order
 
 

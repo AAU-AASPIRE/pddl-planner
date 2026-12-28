@@ -92,3 +92,59 @@ def test_a_module_may_fit_one_step_and_not_the_other(twice):
     compiled = _compiled(twice, fits=lambda capability, node: node != "RearFilling")
     (only,) = _actions(compiled, "FillingModule", "Filling")
     assert "FrontCompound" in str(only)
+
+
+# ── Without claims (plan D93) ────────────────────────────────────────────────
+
+def test_a_unit_is_planned_without_saying_when_a_resource_is_occupied(twice):
+    """Who has a resource when is the scheduler's to say, over all the units; what a resource asks of whoever uses it stays."""
+    compiled = _compiled(twice)
+    assert not [n for n in compiled.actions if n.endswith(("_Occupying", "_Releasing"))]
+    assert compiled.releases == frozenset() and "OccupiedBy" not in str(compiled.problem)
+    claimed = _compiled(twice, claims=True)
+    assert [n for n in claimed.actions if n.endswith("_Occupying")] and claimed.releases
+
+
+def test_what_occupying_asks_of_the_resource_every_step_there_asks(twice):
+    from modplan.execution import model as m
+    from pddl_planner.execution.claims import OCCUPYING, without_claims
+    from pddl_planner.execution.problem import _every, planned_with
+    reading, *_ = twice
+    capabilities = [c for c in reading.capabilities if planned_with(c)]
+    properties = lambda c: {t.property.rsplit("/", 1)[-1] for t in _every(c.pre, m.Condition)}           # noqa: E731
+    planned = {(c.aas.rsplit("/", 1)[-1], c.path.rsplit("/", 1)[-1]): c for c in without_claims(capabilities)}
+    ready = {"PackMLState", "UnitMode"}
+    occupying = next(c for c in capabilities if c.aas == AAS + "PlanarShuttle1" and c.meaning == OCCUPYING)
+    assert ready | {"Occupancy"} <= properties(occupying)
+    for step in (("StopperingModule", "Stoppering"), ("PlanarShuttle1", "MoveToPosition")):
+        assert ready <= properties(planned[step]) and "OccupiedBy" not in properties(planned[step])
+    # a loaded shuttle is still used, and one that has stopped is cleared before it is
+    assert "Occupancy" not in properties(planned["PlanarShuttle1", "MoveToPosition"])
+    assert "UnitMode" not in properties(planned["PlanarShuttle1", "Clearing"])
+
+
+def test_a_claim_that_changes_anything_else_cannot_be_left_out(twice):
+    import dataclasses
+    from modplan.execution import model as m
+    from pddl_planner.execution.claims import OCCUPYING, without_claims
+    from pddl_planner.execution.problem import Refused, planned_with
+    reading, *_ = twice
+    capabilities = [c for c in reading.capabilities if planned_with(c)]
+    at = next(i for i, c in enumerate(capabilities) if c.aas == AAS + "FillingModule" and c.meaning == OCCUPYING)
+    lit = m.Effect("x", m.Fluent("x/F", LAB + "Landed", m.SubjectRef(0)), "assign", m.Literal("boolean", True))
+    capabilities[at] = dataclasses.replace(capabilities[at], end=(*capabilities[at].end, lit))
+    with pytest.raises(Refused, match="changes more than who has the resource"):
+        without_claims(capabilities)
+
+
+@pytest.mark.skipif(shutil.which("java") is None, reason="ENHSP needs java")
+def test_the_graph_of_a_product_filled_twice_holds_no_module_between_its_visits(twice):
+    from pddl_planner.execution.export import export_branches, plan_branches
+    from pddl_planner.execution.goal import product_steps
+    reading, line, product, steps, shuttle = twice
+    delivered = reading, line, product, product_steps(reading, product, delivered=True), shuttle
+    result = export_branches(plan_branches(lambda assume: _compiled(delivered, assume=assume)), line, reading, product)
+    assert not [f for f in result.findings if f.severity == "error"] and result.replayed > 0
+    names = [p.rsplit("/", 1)[-1].split("_")[0] for p in result.graph.processes]
+    assert not {"Occupying", "Releasing"} & set(names)
+    assert names.count("Unloading") == 1 and names.count("Inspection") == 1 and names.count("Rejecting") == 3

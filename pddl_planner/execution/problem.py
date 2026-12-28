@@ -113,7 +113,7 @@ class Step:
 def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[tuple[str, str], object] | None = None,
                     capabilities: Iterable | None = None, batch: Optional[str] = None,
                     formalism: str = PDDL21_NUMERIC, goal=None, steps=None,
-                    assume: Mapping[str, str] | None = None, fits=None) -> Compiled:
+                    assume: Mapping[str, str] | None = None, fits=None, claims: Optional[bool] = None) -> Compiled:
     """The problem of making one unit of `product` (its type AAS environment) reach the goal of `reading` with the
     capabilities of `reading` (or those given). `envs`: the AAS environments of the line (one AAS each); `initial`:
     the state store's snapshot, (subject IRI, property IRI) -> value (an IRI for an object value, None for none), the
@@ -124,7 +124,9 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     carries out, its requirement subjects bound to that step's requirement and needing the Posts of the steps right before it;
     the goal, unless `goal` is given, is theirs. `assume`: PDDL21_NUMERIC, the outcome a OneOf (its path, or ``assumed_at`` for one step) is determinised to
     instead of its nominal one, OneOf path -> outcome id (D58: the problem a continuation is planned in). `fits`: whether a
-    capability may carry out a step (its NodeId): it may meet one step of a kind and not another (D91)."""
+    capability may carry out a step (its NodeId): it may meet one step of a kind and not another (D91). `claims`: whether the plan
+    says when each resource is occupied and released; without, that follows from what its steps do (``claims.without_claims``,
+    D93). Not given: a plan of a product's steps does not, any other (a recovery, a changeover) does."""
     if formalism != PDDL21_NUMERIC:
         raise Refused(f"{formalism}: no such formalism")
     if goal is None and steps is not None:
@@ -132,8 +134,11 @@ def compile_problem(reading, envs: list[dict], product: dict, initial: Mapping[t
     goals = [goal] if goal is not None else [g for g in reading.goals if batch in (None, g.aas)]
     if len(goals) != 1:
         raise Refused(f"{len(goals)} goals{'' if batch else ' and no batch named'}: the problem needs one")
-    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps, dict(assume or {}), fits).compile(
-        list(capabilities) if capabilities is not None else [c for c in reading.capabilities if planned_with(c)], goals[0])
+    capabilities = list(capabilities) if capabilities is not None else [c for c in reading.capabilities if planned_with(c)]
+    if not (steps is None if claims is None else claims):
+        from .claims import without_claims
+        capabilities = without_claims(capabilities)
+    return _Compiler(reading, envs, product, dict(initial or {}), formalism, steps, dict(assume or {}), fits).compile(capabilities, goals[0])
 
 
 def assumed_at(one_of, node: Optional[str]) -> str:
