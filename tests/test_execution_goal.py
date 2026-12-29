@@ -335,7 +335,7 @@ def test_a_finished_unit_is_delivered_and_starts_where_a_vial_is_taken_from_for_
     from pddl_planner.execution.sequence import Unsupported
     reading = read(merged(whole_line))
     product = by_id_short(whole_line, "Vial2mL")
-    assert {m.rsplit("/", 1)[-1] for m in materials(product)} == {"Vial2R", "DemoLiquid", "RubberStopper13", "CrimpCap13"}
+    assert {m.rsplit("/", 1)[-1] for m in materials(product)} == {"Vial19x65", "DemoLiquid", "RubberStopper13", "CrimpCap13"}
     assert start(reading).endswith("/InputNest") and start(reading, {start(reading).replace("InputNest", "LoadingModule")}) == start(reading)
     without = read(merged([e for e in whole_line if e["assetAdministrationShells"][0]["idShort"] != "LoadingModule"]))
     with pytest.raises(Unsupported, match="nowhere to start"):

@@ -19,10 +19,10 @@ def _two_fills() -> dict:
     pytest.importorskip("aas_model")
     from basyx.aas.adapter.json import json_serialization
     from aas_model import build_from_model
-    from aas_model.part_instances import DEMO_LIQUID, RUBBER_STOPPER_13, VIAL_2R
+    from aas_model.part_instances import DEMO_LIQUID, RUBBER_STOPPER_13, VIAL_19X65
     from aas_model.product_instances import dual_chamber
     return json.loads(json_serialization.object_store_to_json(build_from_model(dual_chamber(
-        "TwoFills", "Two fills", VIAL_2R, (DEMO_LIQUID,) * 2, (RUBBER_STOPPER_13,) * 2, container_type="vial", grasp="16.0",
+        "TwoFills", "Two fills", VIAL_19X65, (DEMO_LIQUID,) * 2, (RUBBER_STOPPER_13,) * 2, container_type="vial", grasp="18.75",
         stopper="13.0", inner="14.0", bottom="0.7", rim="35.0"))))
 
 
