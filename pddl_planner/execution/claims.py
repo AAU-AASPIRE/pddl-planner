@@ -5,8 +5,9 @@ wherever that costs less than coming back, and every other unit waits for it. It
 bt-controller derives from that when each resource is in use, the scheduler places the uses of all the units, and the
 controller occupies the resources for the run.
 
-So for a unit, Occupying and Releasing are no actions, and nothing asks that the task occupies a resource. What else a resource
-asks of whoever occupies it (it is in production, its PackML state) is asked by every step it is used in, unless such a step
+So for a unit, Occupying and Releasing are no actions, and nothing asks that the task occupies a resource. Nor is Dismissing,
+what a resource offers for when the task needs it no longer (D94): that is where its use ends, which the same graph says. What
+else a resource asks of whoever occupies it (it is in production, its PackML state) is asked by every step it is used in, unless such a step
 changes it (a carrier that is empty): that the controller checks when the use begins."""
 from __future__ import annotations
 
@@ -15,21 +16,28 @@ from typing import Iterable, Optional
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 OCCUPYING, RELEASING, OCCUPIED_BY = f"{LAB}Occupying", f"{LAB}Releasing", f"{LAB}OccupiedBy"
+DISMISSING = f"{LAB}Dismissing"
 
 
 def without_claims(capabilities: Iterable) -> list:
-    """The capabilities as a unit is planned with them: those that only say who has a resource left out, and what they ask asked
-    by the others of the same resource."""
+    """The capabilities as a unit is planned with them: those that only say who has a resource, or that it is needed no longer, left
+    out, and what the first ask asked by the others of the same resource."""
     from .problem import Refused, fluents
     capabilities = list(capabilities)
     claiming = [c for c in capabilities if c.meaning in (OCCUPYING, RELEASING)]
-    others = [c for c in capabilities if c.meaning not in (OCCUPYING, RELEASING)]
+    dismissing = [c for c in capabilities if c.meaning == DISMISSING]
+    others = [c for c in capabilities if c.meaning not in (OCCUPYING, RELEASING, DISMISSING)]
     changes = lambda c: {f.property for f in fluents((c.start, c.during, c.end), True)}               # noqa: E731
     used = [c for c in others if _serves(c)]
     for c in claiming:
         if more := changes(c) - {OCCUPIED_BY}:
             raise Refused(f"{c.path} of {c.aas} changes more than who has the resource ({', '.join(sorted(more))}): a unit is "
                           "planned without it (D93), so another capability has to")
+    needed = {f.property for c in others for f in fluents((c.pre, c.invariant, c.post), False)}
+    for c in dismissing:
+        if more := changes(c) & needed:
+            raise Refused(f"{c.path} of {c.aas} changes what another step asks for ({', '.join(sorted(more))}): a unit is planned "
+                          "without it (D94), so another capability has to")
     changing = {OCCUPIED_BY}.union(*(changes(c) for c in used))
     asked: dict[str, list] = {}                         # a resource -> what each way of occupying it asks of the resource itself
     for c in claiming:

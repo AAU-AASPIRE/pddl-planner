@@ -72,6 +72,18 @@ def test_the_vial_is_taken_off_at_the_service_point_and_the_shuttle_returns(reco
     assert steps.index("OccupyingInMaintenance") < steps.index("MoveToServicePoint")
 
 
+def test_a_shuttle_that_keeps_its_place_is_dismissed_once_it_is_empty(recovering):
+    """D94: nobody names the step; the shuttle starts with keeping no place, so bringing it back to that is part of the recovery."""
+    kept = (LAB + "KeepsPlace", "false", "xs:boolean")
+    steps = _steps(*_planned(recovering, {"PlanarShuttle1": [EMPTY, PRODUCTION, RUNNING, kept]}, "PlanarShuttle1",
+                             PlanarTable={"PackMLState": "PackMLExecute"},
+                             PlanarShuttle1={"PackMLState": "PackMLStopped", "UnitMode": "MaintenanceMode", "Occupancy": 1.0,
+                                             "KeepsPlace": True}))
+    assert steps.count("Dismissing") == 1 and steps.index("RemoveUnit") < steps.index("Dismissing")
+    empty = _steps(*_planned(recovering, {"PlanarShuttle1": [kept]}, None, PlanarShuttle1={"KeepsPlace": True}))
+    assert "Dismissing" in empty and "MoveToServicePoint" not in empty
+
+
 def test_a_shuttle_that_kept_no_unit_only_returns_to_production(recovering):
     assert _steps(*_shuttle(recovering, "PackMLStopped", unit=False)) in (
         ["ToProduction", "Resetting", "Starting"], ["Resetting", "ToProduction", "Starting"])

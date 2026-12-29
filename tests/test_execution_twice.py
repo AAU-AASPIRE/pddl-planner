@@ -99,10 +99,26 @@ def test_a_module_may_fit_one_step_and_not_the_other(twice):
 def test_a_unit_is_planned_without_saying_when_a_resource_is_occupied(twice):
     """Who has a resource when is the scheduler's to say, over all the units; what a resource asks of whoever uses it stays."""
     compiled = _compiled(twice)
-    assert not [n for n in compiled.actions if n.endswith(("_Occupying", "_Releasing"))]
+    assert not [n for n in compiled.actions if n.endswith(("_Occupying", "_Releasing", "_Dismissing"))]
     assert compiled.releases == frozenset() and "OccupiedBy" not in str(compiled.problem)
     claimed = _compiled(twice, claims=True)
     assert [n for n in claimed.actions if n.endswith("_Occupying")] and claimed.releases
+    assert [n for n in claimed.actions if n.endswith("_Dismissing")]                  # a task that states its uses may plan it (D94)
+
+
+def test_that_a_resource_is_needed_no_longer_cannot_be_left_out_where_a_step_waits_for_it(twice):
+    import dataclasses
+    from modplan.execution import model as m
+    from pddl_planner.execution.claims import DISMISSING, without_claims
+    from pddl_planner.execution.problem import Refused, planned_with
+    reading, *_ = twice
+    capabilities = [c for c in reading.capabilities if planned_with(c)]
+    assert not [c for c in without_claims(capabilities) if c.meaning == DISMISSING]
+    at = next(i for i, c in enumerate(capabilities) if c.path.endswith("/MoveToPosition"))
+    free = m.Condition("x", m.Fluent("x/F", LAB + "KeepsPlace", m.SubjectRef(0)), "eq", m.Literal("boolean", False))
+    capabilities[at] = dataclasses.replace(capabilities[at], pre=(*capabilities[at].pre, free))
+    with pytest.raises(Refused, match="changes what another step asks for"):
+        without_claims(capabilities)
 
 
 def test_what_occupying_asks_of_the_resource_every_step_there_asks(twice):
